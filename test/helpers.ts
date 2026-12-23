@@ -1,20 +1,31 @@
+import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { SpawnerActions } from '../src/actions.js';
 import type { SpawnerConfig } from '../src/config.js';
+import { ControlState, ZulipControl } from '../src/control.js';
+import { ZulipNotifier } from '../src/notifier.js';
+import type { ZulipClient } from '../src/zulip.js';
 
 /**
  * Gives a fake tmux its `sessionPanes`: every session is one pane, its id is
  * the session's name (so a fake's screens and keys stay keyed by session), and
  * tmux's record of what it was started with names the conversation of every
- * hand in `registry` — as the launcher starts a hand's pane.
+ * hand in `registry` — as the launcher starts a hand's pane. `sendIfAlone`
+ * goes to the fake's own sendText and sendKeys.
  */
-export function withHandPanes<T extends object>(tmux: T, registry: { all(): readonly { sessionId: string }[] }): T {
-  const fake = tmux as T & { capturePane?: (pane: string, lines?: number, styled?: boolean) => Promise<string>; sessionPanes?: unknown };
+export function withHandPanes<T extends object>(tmux: T, registry: { all(): readonly { sessionId: string; seedFile?: string }[] }): T {
+  const fake = tmux as T & { capturePane?: (pane: string, lines?: number, styled?: boolean) => Promise<string>; sessionPanes?: unknown;
+    sendKeys?: (pane: string, ...keys: string[]) => Promise<void>; sendText?: (pane: string, text: string) => Promise<void>; sendIfAlone?: (pane: string, ...args: string[]) => Promise<boolean> };
+  fake.sendIfAlone ??= async (pane: string, ...args: string[]) => {
+    await (args[0] === '-l' ? fake.sendText!(pane, args[2]) : fake.sendKeys!(pane, ...args));
+    return true;
+  };
   if (typeof fake.sessionPanes === 'function') return tmux; // a real Tmux, or a fake with panes of its own
   fake.sessionPanes = async (name: string, capture?: string, styled?: boolean) => ({
-    panes: [{ id: name, dead: false, synchronized: false, command: `claude ${registry.all().map((e) => `--resume '${e.sessionId}'`).join(' ')}` }],
+    panes: [{ id: name, dead: false, synchronized: false, command: registry.all().map((e) => `test -r '${e.seedFile}' && exec env claude --resume '${e.sessionId}'`).join('; ') }],
     ...(capture !== undefined ? { screen: await fake.capturePane!(capture, 0, styled) } : {}),
   });
   return tmux;
@@ -93,3 +104,49 @@ export function testConfig(dir: string, overrides: Partial<SpawnerConfig> = {}):
 /** Real-tmux integration is opt-in. Default npm test must be offline-only. */
 export const integrationEnabled = process.env.CC_SPAWNER_INTEGRATION === '1';
 export const integrationTest: typeof test = integrationEnabled ? test : test.skip;
+
+/** Mention the spawner in #cc-hands > home and return what it posts there: the
+ *  message goes in as a Zulip event and the reply out through the real control
+ *  loop, command parser, actions and notifier. Only the Zulip API is a fake. */
+export async function sayInTopic(actions: SpawnerActions, config: SpawnerConfig, text: string, userId = 1): Promise<string> {
+  let posted: (content: string) => void = () => {};
+  const reply = new Promise<string>((r) => { posted = r; });
+  const message = { id: 1, type: 'stream', sender_id: userId, sender_full_name: 'Tester', sender_email: '', content: `@**CC Spawner** ${text}`,
+    display_recipient: 'cc-hands', stream_id: 7, subject: 'home', timestamp: 1 };
+  const batches = [[{ id: 1, type: 'message', flags: ['mentioned'], message }]];
+  const client = {
+    me: async () => ({ user_id: 42, full_name: 'CC Spawner', email: '', is_bot: true, role: 400 }),
+    register: async () => ({ queue_id: 'q', last_event_id: -1, max_message_id: 0 }),
+    user: async (id: number) => ({ user: { user_id: id, full_name: 'Tester', email: '', is_bot: false, is_active: true } }),
+    events: async () => {
+      if (!batches.length) await new Promise((r) => setTimeout(r, 20));
+      return { events: batches.shift() ?? [] };
+    },
+    sendStream: async (stream: string, topic: string, content: string) => { posted(`#${stream} > ${topic}\n${content}`); return 2; },
+  } as unknown as ZulipClient;
+  const control = new ZulipControl(client, actions, new ZulipNotifier(client), config, new ControlState(join(tmp(), 'state.json')));
+  await control.start();
+  try {
+    const [where, ...rest] = (await reply).split('\n');
+    if (where !== '#cc-hands > home') throw new Error(`posted to ${where}`);
+    return rest.join('\n');
+  } finally {
+    control.stop();
+  }
+}
+
+/** What a note in a hand's topic must be, for a hand that reads it later.
+ *  `caller`: it is a command's reply, which starts with their silent mention. */
+export function assertNoteForPeople(posted: string, name: string, caller?: string): void {
+  const silent = caller ? `@_**${caller}** ` : '';
+  assert.ok(posted.startsWith(silent), posted);
+  const text = posted.slice(silent.length);
+  assert.match(text, /^ℹ️ Automatic status note for people — at <time:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ>, /, 'says what it is, and when');
+  assert.ok(text.endsWith(`**${name}** has nothing to do or answer here.`), text);
+  assert.doesNotMatch(text, /@/, 'wakes nobody');
+  assert.doesNotMatch(text, /\b(you|your|yours|please)\b/i, 'speaks to no hand');
+  assert.doesNotMatch(text, /\b(is|are) (stuck|running|working|making)\b/i, 'reports what was observed, not what is');
+  // Commands are only ever offered to people.
+  for (const sentence of text.split(/(?<=\.)\s/)) if (/`(peek|interrupt|answer|press)/.test(sentence)) assert.match(sentence, /^People (can|who)/, sentence);
+  assert.ok(text.length < 520, `${text.length} characters`);
+}

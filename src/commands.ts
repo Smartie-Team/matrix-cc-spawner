@@ -13,6 +13,7 @@
  *   answer <name> <choice>
  *   show [<name>]          (aliases: request, refresh)
  *   press <name> <keys…>
+ *   interrupt <name>
  *   rescan
  *   help [<command>|engines]
  *
@@ -32,6 +33,7 @@ export type Command =
   /** Without a target: the one hand blocked on a dialog in the invoking topic. */
   | { kind: 'show'; target?: string }
   | { kind: 'press'; target: string; keys: string[] }
+  | { kind: 'interrupt'; target: string }
   | { kind: 'rescan' }
   /** `topic`: `help <topic>`, or the command whose arguments did not parse. */
   | { kind: 'help'; topic?: string; error?: string; unknownVerb?: boolean };
@@ -574,6 +576,8 @@ function parseVerb(body: string): Command {
     case 'press':
     case 'keys':
       return buildPressCommand(tokens[1], tokens.slice(2).join(' '));
+    case 'interrupt':
+      return extra(2) ?? (tokens[1] ? { kind: 'interrupt', target: tokens[1] } : { kind: 'help', error: 'interrupt needs a target — `interrupt <name>`' });
     case 'rescan':
     case 'scan':
       return extra(1) ?? { kind: 'rescan' };

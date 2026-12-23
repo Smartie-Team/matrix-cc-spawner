@@ -91,6 +91,10 @@ export interface BotEntry {
   /** …in a window someone had split: the rows that window had before, which
    *  is what it goes back to. */
   paneWindowRows?: number;
+  /** The home topic was told that the hand shows no progress in its turn: when,
+   *  and the time of the last line of work its session log had by then. Gone
+   *  once the hand makes progress or the turn ends. */
+  stallNotice?: { at: string; work?: string };
   /** A dialog the session is blocked on (posted to the home topic). */
   pendingQuestion?: PendingQuestion;
   /** Snapshot only: no TUI is left open while waiting for a Zulip answer. */

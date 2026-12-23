@@ -6,6 +6,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { after, test } from 'node:test';
 import { AcpClosedError, AcpConnection, AcpError, AcpProtocolError, methodNotFound } from '../src/acp.js';
 import { SpawnerActions } from '../src/actions.js';
+import { ProgressWatch } from '../src/progress.js';
 import { AGY_FAILURE, AGY_KILL_SH, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agySpawn, type AgySpawn, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel, silentTurnNotice, usageSummary } from '../src/agy.js';
 import { CodexWake, addressed } from '../src/codex-wake.js';
 import { codexArgs, inferEngine } from '../src/codex.js';
@@ -24,7 +25,7 @@ import type { Tmux } from '../src/tmux.js';
 import { TranscriptWatcher } from '../src/transcript-watch.js';
 import type { ZulipMessage } from '../src/zulip.js';
 import { ControlState, ZulipControl } from '../src/control.js';
-import { testConfig, tmp, withHandPanes } from './helpers.js';
+import { assertNoteForPeople, sayInTopic, testConfig, tmp, withHandPanes } from './helpers.js';
 
 const FAKE_AGY = resolve(import.meta.dirname, 'fixtures/fake-agy.mjs');
 const FORK_LAUNCHER = resolve(import.meta.dirname, 'fixtures/fork-launcher.mjs');
@@ -1261,6 +1262,127 @@ test('hang guard: a silent tool call in flight is work, not idleness; agyTurnMax
   assert.match(c.posts[0], /reached the 0\.5s turn limit/);
   assert.equal(rt2.running('ag-scout'), true);
   await rt2.stop('ag-scout');
+});
+
+/** A progress watch over the runtime's hands, its clock ahead by `ahead` ms. */
+function progressOf(s: ReturnType<typeof setup>, rt: AgyRuntime) {
+  const clock = { ahead: 0 };
+  const watch = new ProgressWatch({ registry: s.registry, host: new LocalHost(), tmux: {} as Tmux, notifier: s.notifier, agy: rt,
+    watcher: {} as TranscriptWatcher, agentsHome: s.dir, stallMs: 300_000, now: () => Date.now() + clock.ahead });
+  return { clock, watch };
+}
+
+test('progress: an agy turn with a silent tool call gets one notice; nothing is cancelled; the next turn may get its own', async (t) => {
+  const s = setup();
+  const rt = s.runtime();
+  const { clock, watch } = progressOf(s, rt);
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  clock.ahead = 3_600_000;
+  await watch.sweep();
+  assert.deepEqual(s.posts, [], 'no turn is running');
+  clock.ahead = 0;
+  // What the log says of it, too, holds no words of the command.
+  const logged: string[] = [];
+  t.mock.method(console, 'log', (line: string) => { logged.push(line); });
+  for (const round of [1, 2]) {
+    const turn = rt.prompt(s.entry, 'clone TOOLSILENT900');
+    await until(() => rt.turnInFlight('ag-scout')?.tools.length === 1);
+    clock.ahead = 299_000;
+    await watch.sweep();
+    assert.equal(s.posts.length, round - 1);
+    clock.ahead = 301_000;
+    await watch.sweep();
+    clock.ahead = 900_000;
+    await watch.sweep();
+    assert.equal(s.posts.length, round, 'one notice per silent stretch');
+    assert.match(s.posts[round - 1], /^ℹ️ Automatic status note for people — at <time:[^>]+Z>, \*\*\[ag-gemini-4-neo\/d\] scout\*\* was in the middle of a turn and had shown no progress for 5 min \(open tool call: `execute`\)\./, 'its kind, not its title');
+    await turn;
+    clock.ahead = 0;
+  }
+  assert.equal(logged.filter((l) => l.includes('[progress]')).length, 2);
+  assert.doesNotMatch([...s.posts, ...logged].join('\n'), /npm test|Run shell/);
+  // A call of no known kind is not named.
+  const unnamed = rt.prompt(s.entry, 'LEAVEPENDING STALL600');
+  await until(() => rt.turnInFlight('ag-scout')?.tools.length === 1);
+  clock.ahead = 301_000;
+  await watch.sweep();
+  assert.match(s.posts.pop()!, /no progress for 5 min\. It may/);
+  await unnamed;
+  assert.equal(s.sent('session/cancel').length, 0);
+  // Restarted: that turn went with the process, and a restored hand has none.
+  await rt.shutdown();
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  const rt2 = s.runtime();
+  const again = progressOf(s, rt2);
+  await rt2.resume(s.entry);
+  again.clock.ahead = 3_600_000;
+  await again.watch.sweep();
+  assert.equal(s.posts.length, 2);
+  await rt2.stop('ag-scout');
+});
+
+test('progress: updates that arrive are progress, a turn being cancelled gets no notice', async () => {
+  const s = setup();
+  const rt = s.runtime({ cancelGraceMs: 5000 });
+  const { clock, watch } = progressOf(s, rt);
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  const busy = rt.prompt(s.entry, 'work TRICKLE6x100');
+  await until(() => Boolean(rt.turnInFlight('ag-scout')));
+  const first = rt.turnInFlight('ag-scout')!.lastProgressAt;
+  await until(() => (rt.turnInFlight('ag-scout')?.lastProgressAt ?? 0) > first);
+  await busy;
+  const hung = rt.prompt(s.entry, 'stuck HANG');
+  await until(() => s.log().some((l) => l.ev === 'hang'));
+  assert.equal((await rt.interrupt('ag-scout', 50)).outcome, 'asked');
+  assert.equal((await rt.interrupt('ag-scout', 50)).outcome, 'already-asked');
+  clock.ahead = 3_600_000;
+  await watch.sweep();
+  assert.deepEqual(s.posts, []);
+  await rt.stop('ag-scout');
+  await hung.catch(() => {});
+});
+
+test('interrupt: agy cancels the turn in flight, process and session stay, the next mention continues', async () => {
+  const s = setup();
+  const rt = s.runtime({ cancelGraceMs: 400 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1', spawnedBy: { userId: 1, username: 'Tester' } });
+  s.cfg.creatorOnlyControls = true;
+  s.cfg.allowedUsers = [1, 2];
+  const actions = new SpawnerActions({ config: s.cfg, registry: s.registry, notifier: s.notifier, agy: rt, groupCheck: async () => false, realm: 'x' } as never);
+  // As posted in the topic.
+  const interrupt = async (userId = 1) => {
+    const posted = await sayInTopic(actions, s.cfg, 'interrupt scout', userId);
+    if (userId === 1) assertNoteForPeople(posted, '[ag-gemini-4-neo/d] scout', 'Tester|1');
+    return posted;
+  };
+  assert.match(await interrupt(), /\*\*\[ag-gemini-4-neo\/d\] scout\*\* had no turn running, so nothing was cancelled\.\n/);
+  assert.equal(s.sent('session/cancel').length, 0);
+  const turn = rt.prompt(s.entry, 'quiet STALL5000');
+  const waiting = rt.prompt(s.entry, 'was waiting');
+  await until(() => Boolean(rt.turnInFlight('ag-scout')));
+  assert.match(await interrupt(2), /^@_\*\*Tester\|2\*\* Only this hand's creator/);
+  assert.equal(s.sent('session/cancel').length, 0);
+  assert.match(await interrupt(), /the turn of \*\*\[ag-gemini-4-neo\/d\] scout\*\* was cancelled on request, and it ended\. Its session was kept; a new mention continues it\.\n/);
+  await turn;
+  await waiting;
+  assert.equal(s.log().find((l) => l.ev === 'prompt-end' && l.text === 'was waiting')?.cancelled, false);
+  assert.equal(s.sent('session/cancel').length, 1);
+  await rt.prompt(s.entry, 'next one');
+  assert.equal(s.log().find((l) => l.ev === 'prompt-end' && l.text === 'next one')?.cancelled, false);
+  assert.equal(s.sent('initialize').length, 1, 'same child, same session');
+  assert.deepEqual(s.posts, [], 'the reply says it; no second notice');
+  // agy does not end the turn: the existing path — stopped and degraded.
+  const hung = rt.prompt(s.entry, 'stuck HANG');
+  await until(() => s.log().some((l) => l.ev === 'hang'));
+  assert.match(await interrupt(), /agy was asked to cancel the turn of .*, and the turn had not ended yet\. If agy does not end it within \d+ s of the request, the spawner will try to stop its process; a second notice says whether that worked/);
+  await hung;
+  assert.match(String(s.entry.degraded), /its turn was interrupted on request and agy did not end it within 0\.4s of session\/cancel/);
+  assert.equal(s.posts.length, 1);
+  await rt.stop('ag-scout');
 });
 
 test('hang guard: a tool call left open by an ended turn or a dead child does not shield the next turn', async () => {

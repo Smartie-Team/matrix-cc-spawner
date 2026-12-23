@@ -171,8 +171,16 @@ const MAX_LINES = 500;
 /** One session/prompt in flight. `setbacks`: permissions refused and tool
  *  calls failed during it, for the notice when it ends without a post.
  *  `tools`: this turn's tool calls started and not yet completed/failed —
- *  while one runs, silence is not a hang (only `agyTurnMaxMs` applies). */
-interface Turn { startedAt: number; lastEventAt: number; setbacks: string[]; tools: Set<string> }
+ *  while one runs, silence is not a hang (only `agyTurnMaxMs` applies) — by
+ *  id, with the call's kind where agy gives one that ACP defines.
+ *  `lastProgressAt`: the last event that was more than a token count.
+ *  `cancel`: ask agy to end it, as the watchdog does but with no notice; false
+ *  when it was asked already. `ended`: settles when it is over — false when it
+ *  was abandoned, not ended by agy. */
+interface Turn {
+  startedAt: number; lastEventAt: number; lastProgressAt: number; setbacks: string[]; tools: Map<string, string | undefined>;
+  cancel?: (why: string) => boolean; cancelling?: () => boolean; ended: Promise<boolean>;
+}
 
 /** The launch record (AGY_LAUNCH_SH): the process that will exec agy. */
 interface Launch { pid: number; pgid: number; sid: number; start: string }
@@ -423,6 +431,31 @@ export class AgyRuntime {
     }
   }
 
+  /** The turn agy is working on, if any. `tools`: the kinds of its open calls,
+   *  undefined where not known. Not their titles: a title is free text and may
+   *  hold a whole command. */
+  turnInFlight(key: string): { startedAt: number; lastProgressAt: number; tools: (string | undefined)[]; cancelling: boolean } | undefined {
+    const h = this.hands.get(key);
+    if (!h?.turn || h.stopping) return undefined;
+    const { startedAt, lastProgressAt, tools, cancelling } = h.turn;
+    return { startedAt, lastProgressAt, tools: [...tools.values()], cancelling: Boolean(cancelling?.()) };
+  }
+
+  /**
+   * `interrupt`: session/cancel for the turn in flight, and a short wait for
+   * its end. The process and the session stay. A turn agy does not end within
+   * the cancel grace is abandoned and the hand degraded, as after the watchdog.
+   */
+  async interrupt(key: string, waitMs = 2000): Promise<{ outcome: 'no-turn' | 'ended' | 'asked' | 'already-asked'; graceMs: number }> {
+    const h = this.hands.get(key);
+    const turn = h?.turn;
+    const graceMs = this.cancelGrace;
+    if (!turn?.cancel || !h?.conn?.alive || h.stopping) return { outcome: 'no-turn', graceMs };
+    const asked = turn.cancel('was interrupted on request');
+    if (await Promise.race([turn.ended, sleep(waitMs).then(() => false)])) return { outcome: 'ended', graceMs };
+    return { outcome: asked ? 'asked' : 'already-asked', graceMs };
+  }
+
   models(entry: BotEntry): string[] | undefined {
     return this.hands.get(entry.tmuxSession)?.availableModels;
   }
@@ -604,12 +637,18 @@ export class AgyRuntime {
     if (!conn?.alive) throw new Error('agy process is not running');
     this.flush(h);
     this.line(h, `> ${text.split('\n')[0].slice(0, 200)}`);
-    const turn: Turn = { startedAt: Date.now(), lastEventAt: Date.now(), setbacks: [], tools: new Set() };
+    const now = Date.now();
+    let over: (ended: boolean) => void = () => {};
+    const turn: Turn = {
+      startedAt: now, lastEventAt: now, lastProgressAt: now, setbacks: [], tools: new Map(), ended: new Promise((r) => { over = r; }),
+    };
     h.turn = turn;
     const prompt = conn.request<{ stopReason?: string; usage?: unknown }>('session/prompt', {
       sessionId: h.sessionId, prompt: [{ type: 'text', text }],
     });
     const watchdog = this.watchdog(h, conn, turn);
+    turn.cancel = watchdog.cancel;
+    turn.cancelling = watchdog.fired;
     let silent = false;
     let abandoned = false;
     try {
@@ -642,6 +681,7 @@ export class AgyRuntime {
       // Still in the queue slot: whatever was queued behind it sees the
       // refusal; the user's `stop` + `spawn` reloads the conversation.
       if (abandoned) await this.degrade(h, h.refusal!);
+      over(!abandoned);
     }
     // Still in the queue slot: the next turn starts only once this one's
     // post grace is over, so any post seen meanwhile is this turn's.
@@ -690,14 +730,14 @@ export class AgyRuntime {
     let reason = '';
     let abandon: (v: typeof ABANDONED) => void = () => {};
     const abandoned = new Promise<typeof ABANDONED>((r) => { abandon = r; });
-    const fire = (why: string) => {
+    const fire = (why: string, notify = true) => {
       fired = true;
       reason = why;
       log(`${h.key}: ${why} — session/cancel`);
       this.flush(h);
       this.line(h, `— ${why}: session/cancel sent`);
       if (conn.alive) conn.notify('session/cancel', { sessionId: h.sessionId });
-      void this.d.notifier.postHome(h.entry,
+      if (notify) void this.d.notifier.postHome(h.entry,
         `⏱️ **${h.entry.personaName}** (agy) ${why}, so the spawner asked agy to cancel the turn. Once it has ended, mention it again to continue. ` +
         `If agy does not end the turn within ${duration(this.cancelGrace)}, the spawner will try to stop its process and degrade the hand instead (a second notice says whether that worked).`)
         .catch((err) => log(`${h.key}: watchdog notice failed: ${(err as Error).message}`));
@@ -723,6 +763,12 @@ export class AgyRuntime {
     return {
       abandoned,
       fired: () => fired,
+      cancel: (why: string): boolean => {
+        if (done || fired) return false;
+        if (timer) clearTimeout(timer);
+        fire(why, false);
+        return true;
+      },
       why: () => reason,
       stop: () => { done = true; if (timer) clearTimeout(timer); },
     };
@@ -735,6 +781,7 @@ export class AgyRuntime {
     const turn = conn === h.conn ? h.turn : undefined;
     if (turn) turn.lastEventAt = Date.now();
     const update = (params as { update?: Record<string, unknown> })?.update;
+    if (turn && update?.sessionUpdate !== 'usage_update') turn.lastProgressAt = Date.now();
     // History replayed by session/load is the restored context, not new
     // output; anything from a child that is not (yet) the hand's is ignored.
     if (!update || h.loading || conn !== h.conn) return;
@@ -752,13 +799,15 @@ export class AgyRuntime {
       const title = String(update.title ?? update.kind ?? 'tool');
       const status = update.status;
       h.tools.set(id, title);
-      if (toolRunning(status)) turn?.tools.add(id);
+      if (toolRunning(status)) turn?.tools.set(id, toolKind(update.kind));
       else turn?.tools.delete(id);
       if (status === 'failed') turn?.setbacks.push(`\`${toolName(title)}\` failed`);
       this.line(h, `🔧 ${title}${status ? ` [${String(status)}]` : ''}`);
     } else if (kind === 'tool_call_update') {
       const status = update.status;
-      if (status !== undefined && !toolRunning(status)) turn?.tools.delete(String(update.toolCallId ?? ''));
+      const call = String(update.toolCallId ?? '');
+      if (status !== undefined && !toolRunning(status)) turn?.tools.delete(call);
+      else if (update.kind !== undefined && turn?.tools.has(call)) turn.tools.set(call, toolKind(update.kind));
       if (status === 'completed' || status === 'failed') {
         this.flush(h);
         const id = String(update.toolCallId ?? '');
@@ -780,7 +829,7 @@ export class AgyRuntime {
   private async onRequest(h: Hand, conn: AcpConnection, method: string, params: unknown): Promise<unknown> {
     // As for notifications: a request from any other child credits no turn.
     const turn = conn === h.conn ? h.turn : undefined;
-    if (turn) turn.lastEventAt = Date.now();
+    if (turn) turn.lastEventAt = turn.lastProgressAt = Date.now();
     if (method !== 'session/request_permission') throw methodNotFound(method);
     const p = params as { toolCall?: { title?: string; kind?: string }; options?: unknown } | null;
     const policy = this.d.cfg.agyPermission ?? 'allow';
@@ -1169,6 +1218,10 @@ interface SessionResult {
 }
 
 const ABANDONED = Symbol('abandoned');
+
+/** The kinds of tool call that ACP defines and that say something (`other` does not). */
+const TOOL_KINDS = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode']);
+const toolKind = (kind: unknown): string | undefined => (typeof kind === 'string' && TOOL_KINDS.has(kind) ? kind : undefined);
 
 /** A tool title fit for one inline code span. */
 const toolName = (title: string) => {

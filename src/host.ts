@@ -9,7 +9,8 @@
  *    One-way by construction: the agents user gets no rule back.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, closeSync, fstatSync, readSync, statSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, chmodSync } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -54,22 +55,23 @@ export class LocalHost implements AgentHost {
 
   async size(path: string): Promise<number | undefined> {
     try {
-      return statSync(path).size;
+      return (await stat(path)).size;
     } catch {
       return undefined;
     }
   }
 
   async readFrom(path: string, offset: number): Promise<Buffer> {
-    const fd = openSync(path, 'r');
+    const file = await open(path, 'r');
     try {
-      const size = fstatSync(fd).size;
+      const { size } = await file.stat();
       if (size <= offset) return Buffer.alloc(0);
       const buf = Buffer.alloc(size - offset);
-      readSync(fd, buf, 0, buf.length, offset);
-      return buf;
+      // Less than asked for: the file was cut meanwhile.
+      const { bytesRead } = await file.read(buf, 0, buf.length, offset);
+      return buf.subarray(0, bytesRead);
     } finally {
-      closeSync(fd);
+      await file.close();
     }
   }
 }

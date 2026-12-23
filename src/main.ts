@@ -9,11 +9,12 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, w
 import { join } from 'node:path';
 import { SpawnerActions } from './actions.js';
 import { GroupChecker } from './auth.js';
-import { loadConfig, REGISTRY_PATH, STATE_DIR, STATE_PATH } from './config.js';
+import { loadConfig, REGISTRY_PATH, STALL_NOTICE_DEFAULT_MS, STATE_DIR, STATE_PATH } from './config.js';
 import { ControlState, ZulipControl } from './control.js';
 import { makeHost } from './host.js';
 import { ClaudeLauncher } from './launcher.js';
 import { ZulipNotifier } from './notifier.js';
+import { ProgressWatch } from './progress.js';
 import { Provisioner } from './provision.js';
 import { Reaper } from './reaper.js';
 import { Registry } from './registry.js';
@@ -84,6 +85,9 @@ async function main(): Promise<void> {
   // Asked as the hand's own bot: covers every stream it posted in.
   const lastPost = (e: { botEmail: string }) => provisioner.lastPostOf(e.botEmail, (c) => new ZulipClient(c));
   const agy = new AgyRuntime({ cfg: config, registry, notifier, host });
+  const progress = new ProgressWatch({
+    registry, host, tmux, notifier, watcher, agy, agentsHome: config.agentsHome, stallMs: config.stallNoticeMs ?? STALL_NOTICE_DEFAULT_MS,
+  });
   const reaper = new Reaper(registry, tmux, notifier, config, lastPost, agy);
   const codexWake = new CodexWake(registry, notifier,
     (e, id) => provisioner.messageAsHand(e.botEmail, id, (c) => new ZulipClient(c)),
@@ -123,10 +127,13 @@ async function main(): Promise<void> {
     setInterval(() => void actions.enqueue(() => reaper.sweep()), config.reapIntervalMs),
     setInterval(() => void actions.enqueue(() => watcher.sweep()), config.watchIntervalMs),
   ];
+  // Not on that queue: a slow look at a log or a screen must not hold up dialogs and commands.
+  const stopProgress = progress.start(config.watchIntervalMs);
 
   const shutdown = (sig: string) => {
     log(`${sig} — shutting down (hands keep running)`);
     for (const t of timers) clearInterval(t);
+    stopProgress();
     control?.stop();
     registry.save();
     // agy children belong to this process; they are restored (session/load) on the next start.

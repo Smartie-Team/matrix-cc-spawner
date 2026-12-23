@@ -132,9 +132,23 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
     details: [
       'Keys: digits, `enter`, `esc`, `tab`, `up`, `down`, `ctrl-c`, or text. Up to 20.',
       'For questions and prompts, use `answer`; `press` is for one whose post says it takes no answer.',
+      'After `esc` has cut off a turn, Codex takes up no mentions until a line is sent in its terminal; `interrupt` sees to that.',
       'Not for agy hands (they have no terminal).',
     ],
     examples: ['press scout 1 enter', 'press scout esc'],
+  },
+  {
+    name: 'interrupt',
+    summary: 'end the turn a hand is working on; the hand and its conversation stay',
+    usage: 'interrupt <name>',
+    details: [
+      'For a hand that seems stuck: I post a note in its topic when it shows no progress in the middle of a turn. It may also be running something long, so `peek` first.',
+      'Claude and Codex hands get `esc` in their terminal; agy hands get a cancel request. If agy does not end the turn in time, I try to stop its process; the topic is told whether that worked and how to bring the hand back.',
+      'A Codex hand also gets a short line that says so, because Codex takes up no mentions after `esc` until then. With unsent text in its input box I type nothing and say so. A command it had started may go on running.',
+      'With no turn running, or with a question or permission prompt open, nothing is sent and I say so.',
+      'Mention the hand again to continue.',
+    ],
+    examples: ['interrupt scout'],
   },
   {
     name: 'delete',

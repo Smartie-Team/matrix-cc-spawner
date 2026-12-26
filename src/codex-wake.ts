@@ -91,7 +91,8 @@ export class CodexWake {
     const next = (this.tails.get(e) ?? Promise.resolve()).then(async () => {
       if (e.status !== 'alive') return;
       if (!e.sessionId) throw new Error('missing Codex session id');
-      const thread = own.threadId ? `, thread ${own.threadId}` : '';
+      // Its matrix-mcp has no live session to follow the thread: the message says where to answer.
+      const thread = own.threadId ? `, thread ${own.threadId}${own.threadName ? ` "${own.threadName}"` : ''}; answer there: thread_id "${own.threadId}"` : '';
       await this.queue(e, `From ${own.senderName} (${own.sender}) in "${e.roomName}" (${e.roomId}${thread}), message ${own.messageId}:\n${own.body}`);
       await this.delay();
     }).catch(async (err) => {

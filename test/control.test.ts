@@ -245,6 +245,44 @@ test('after botChainLimit bot messages in a row a room goes quiet: one notice, n
   assert.equal(wakes.length, 5, 'a person resets it');
 });
 
+test('the cap counts each thread separately; a new thread inherits the main timeline\'s count', async () => {
+  const { control, posts, wakes } = harness({ hands: ['@cc-a:test'], config: { botChainLimit: 3 } });
+  const bot = (threadId?: string) => msg('turn', { sender: '@cc-a:test', threadId });
+  const person = (threadId?: string) => msg('go on', { threadId });
+  const notices = () => posts.replies.filter((r) => /bot messages in a row/.test(r.content));
+  const woken = async (...batch: IncomingMessage[]) => {
+    const before = wakes.length;
+    control.onIncoming(batch);
+    await control.drain();
+    return wakes.length - before;
+  };
+  assert.equal(await woken(person('$a'), bot('$a'), bot('$a'), bot('$a'), bot('$a')), 4, 'the 4th bot message in $a is over the cap');
+  assert.equal(notices().length, 1);
+  assert.equal(notices()[0].where.threadId, '$a', 'the notice goes to that thread');
+  assert.match(notices()[0].content, /stay quiet in this thread/);
+  assert.equal(await woken(bot(), bot(), bot()), 3, 'the main timeline has its own count');
+  assert.equal(await woken(person()), 1);
+  assert.equal(await woken(bot('$a')), 0, 'a person in the main timeline does not resume $a');
+  assert.equal(await woken(person('$a'), bot('$a')), 2, 'a person in $a does');
+  assert.equal(await woken(bot(), bot(), bot(), bot()), 3);
+  assert.equal(await woken(bot('$new')), 0, 'opening a thread is no way around the cap');
+  assert.equal(notices().at(-1)!.where.threadId, '$new');
+});
+
+test('a command in a thread is answered there, with the thread\'s name known; in a direct chat too', async () => {
+  const { control, runs, posts } = harness({});
+  control.onIncoming([
+    command('list', { threadId: '$root', threadName: 'Router audit' }),
+    command('list', { roomId: '!dm:test', isPrivate: true, threadId: '$d' }),
+    command('list'),
+  ]);
+  await control.drain();
+  const where = runs[0].where;
+  assert.ok(where.kind === 'room');
+  assert.deepEqual([where.threadId, where.threadName], ['$root', 'Router audit']);
+  assert.deepEqual(posts.replies.map((r) => r.where.threadId), ['$root', '$d', undefined]);
+});
+
 test('botChainLimit 0 means no cap', async () => {
   const { control, wakes } = harness({ config: { botChainLimit: 0 } });
   control.onIncoming(Array.from({ length: 50 }, (_, i) => msg(`t${i}`, { sender: '@cc-a:test' })));

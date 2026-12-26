@@ -43,7 +43,9 @@ export interface IncomingMessage {
   mentionedUserIds?: string[];
   timestampMs: number;
   isPrivate: boolean;
+  /** The root of the thread the message is in, and the start of its text. */
   threadId?: string;
+  threadName?: string;
   replyToMessageId?: string;
   /** An edit of an earlier message: never a new command. */
   editOf?: string;
@@ -72,6 +74,7 @@ export function parseIncoming(raw: Record<string, unknown>): IncomingMessage | u
     timestampMs: Number.isFinite(ts) ? ts : Date.now(),
     isPrivate: meta.isPrivate === true,
     threadId: typeof meta.threadId === 'string' ? meta.threadId : undefined,
+    threadName: typeof meta.threadName === 'string' ? meta.threadName : undefined,
     replyToMessageId: typeof meta.replyToMessageId === 'string' ? meta.replyToMessageId : undefined,
     editOf: typeof meta.editOf === 'string' ? meta.editOf : undefined,
     undecryptable: tags.includes('matrix:undecryptable') || (typeof meta.body !== 'string' && /cannot read/i.test(text?.text ?? '')),

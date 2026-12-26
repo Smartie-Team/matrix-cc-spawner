@@ -18,8 +18,8 @@ export interface Invoker {
 
 /** Where a command came from; replies go back there. A direct chat is a room too. */
 export type Where =
-  | { kind: 'room'; roomId: string; roomName: string; threadId?: string }
-  | { kind: 'dm'; roomId: string; userIds: string[] };
+  | { kind: 'room'; roomId: string; roomName: string; threadId?: string; threadName?: string }
+  | { kind: 'dm'; roomId: string; userIds: string[]; threadId?: string };
 
 export interface AuthConfig {
   allowedRooms: string[];

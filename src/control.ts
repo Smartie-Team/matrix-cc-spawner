@@ -121,8 +121,8 @@ export class MatrixControl {
   onIncoming(messages: IncomingMessage[]): void {
     for (const m of messages) {
       if (m.sender === this.me.userId) continue;
-      const chain = this.chain.note(m.roomId, m.sender);
-      if (chain === 'just-paused') void this.notifier.reply(this.whereOf(m), quietNotice(this.config.botChainLimit ?? 0), []);
+      const chain = this.chain.note(m.roomId, m.sender, m.threadId);
+      if (chain === 'just-paused') void this.notifier.reply(this.whereOf(m), quietNotice(this.config.botChainLimit ?? 0, m.threadId !== undefined), []);
       if (chain !== 'ok') {
         // Past the bot-to-bot cap: no Codex wake, no bot command, until a person writes.
         if (this.actions.isHand(m.sender)) this.actions.noteActivity(m.sender, 'message', m.timestampMs);
@@ -148,8 +148,8 @@ export class MatrixControl {
   }
 
   whereOf(m: IncomingMessage): Where {
-    if (m.isPrivate) return { kind: 'dm', roomId: m.roomId, userIds: [m.sender] };
-    return { kind: 'room', roomId: m.roomId, roomName: this.roomName(m.roomId) ?? m.roomId, ...(m.threadId ? { threadId: m.threadId } : {}) };
+    if (m.isPrivate) return { kind: 'dm', roomId: m.roomId, userIds: [m.sender], ...(m.threadId ? { threadId: m.threadId } : {}) };
+    return { kind: 'room', roomId: m.roomId, roomName: this.roomName(m.roomId) ?? m.roomId, ...(m.threadId ? { threadId: m.threadId, ...(m.threadName ? { threadName: m.threadName } : {}) } : {}) };
   }
 
   private async onMessage(m: IncomingMessage): Promise<void> {
@@ -193,17 +193,18 @@ export class MatrixControl {
     }
     if (where.kind === 'room') await this.notifier.reply(where, `${m.sender} ${result.content}`, [m.sender]);
     else await this.notifier.reply(where, result.content, []);
-    // The spawner is a bot too: its reply counts toward the room's bot-to-bot chain.
-    this.chain.note(m.roomId, this.me.userId);
+    // The spawner is a bot too: its reply counts toward the bot-to-bot chain where it posted.
+    this.chain.note(m.roomId, this.me.userId, m.threadId);
   }
 
   /** Commands that arrived while the spawner was not listening: never run stale
    *  spawns/stops; one notice per room, a bounded number per restart. */
   private noteStale(where: Where): void {
     if (where.kind === 'room' && !roomAllowed(where.roomId, this.config)) return;
-    const batch = this.stale.get(where.roomId);
+    const place = `${where.roomId}/${where.threadId ?? ''}`;
+    const batch = this.stale.get(place);
     if (batch) batch.count += 1;
-    else this.stale.set(where.roomId, { count: 1, where });
+    else this.stale.set(place, { count: 1, where });
     clearTimeout(this.staleTimer);
     this.staleTimer = setTimeout(() => void this.flushStale(), STALE_GRACE_MS);
   }

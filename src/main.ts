@@ -94,6 +94,9 @@ export function spawnerChild(cfg: SpawnerConfig, stateDir: string): McplChildSpe
       MATRIX_MCPL_STATE_DIR: join(stateDir, 'spawner-listener'),
       MATRIX_MCPL_INVITE_FROM: handInviteFrom({ allowedUsers: cfg.allowedUsers, allowedResidents: cfg.allowedResidents }).join(','),
       MATRIX_MCPL_RAW_CONTENT: '1',
+      // The spawner says itself where each post goes, and lists rooms, not threads.
+      MATRIX_MCPL_THREAD_CHANNELS: '0',
+      MATRIX_MCPL_FOLLOW_THREADS: '0',
       MATRIX_MCP_TOOLS: 'matrix_whoami,matrix_send_message,matrix_create_dm,matrix_get_room_info,matrix_share_room_history',
       // Earlier room keys go only to users of the hands' namespace (MSC4268 bundles).
       ...(cfg.spawnerUserId ? { MATRIX_MCP_SHARE_HISTORY_TO: `@${escapeRe(cfg.handPrefix)}.*:${escapeRe(cfg.spawnerUserId.slice(cfg.spawnerUserId.indexOf(':') + 1))}` } : {}),

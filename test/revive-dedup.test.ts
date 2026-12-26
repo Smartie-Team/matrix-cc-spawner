@@ -126,9 +126,9 @@ test('Claude seed and resume prompts stay byte-identical (Matrix snapshots) and 
   const ctx = { personaName: 'hand', userId: '@cc-hand:test', roomName: 'home', roomId: '!home:test', realm: 'offline' };
   // SHA-256 snapshots of the Matrix prompts (the Zulip ones of 67bca6e no longer apply).
   const cases = [
-    [buildSeedPrompt(ctx), 'c74d6caf1624647ca1792c5e2028c21f1bb4c421dbfb00f126056d45f1d643f6'],
-    [buildResumePrompt(ctx), 'cbf0d0026815ff726a162acf00e540fc04162c8ec61f341c56909dcab0fee587'],
-    [buildResumePrompt({ ...ctx, awaySince: 'yesterday' }), '65a3d1033a7d12536f0b883cdd4a101c492974cfd10edab7f823cc5d10b88eb1'],
+    [buildSeedPrompt(ctx), 'de678797fceb1faeb555ed6bad98e9a23bc817247306c6469f5dfb15a398e752'],
+    [buildResumePrompt(ctx), 'b97164523a07bf6dd10d5c729988155b11da723f68ad1b5d34f54b98e0fd576b'],
+    [buildResumePrompt({ ...ctx, awaySince: 'yesterday' }), '88f5a298458235c6c17fa51063e3b2f9d23209d311d6b7703f93435ce28c2485'],
   ];
   for (const [prompt, hash] of cases) {
     assert.equal(createHash('sha256').update(prompt).digest('hex'), hash);

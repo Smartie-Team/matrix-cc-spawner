@@ -17,6 +17,7 @@ Mention the spawner at the **start** of a message in an allowed stream (or DM it
 @**CC Spawner** spawn opus-5-6 [name=scout] [effort=high]   # home = this stream + topic
 @**CC Spawner** model scout [opus-5-6] [effort=medium]    # live switch; omit model to list
 @**CC Spawner** rename scout Pathfinder                      # visible name only; follows creatorOnlyControls
+@**CC Spawner** keep scout [off]                             # never closed for idleness; follows creatorOnlyControls
 @**CC Spawner** models                                     # also: help models
 @**CC Spawner** list
 @**CC Spawner** list stopped                                 # creator, home, last activity
@@ -243,8 +244,27 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
 - **`interrupt <hand>`** (same access rule as `press`) ends the turn a hand is working on; the hand and its
   conversation stay, and it takes up mentions again. With no turn running, or with a question or
   permission prompt open, it sends nothing and says so.
-- **Reaping**: a hand with no public Zulip activity for 24 h (checked against Zulip before acting)
-  is stopped; its identity and conversation are kept. A hand that says nothing for 10 minutes
+- **Reaping**: a hand that for 24 h (`inactivityMs`) had no public Zulip activity (checked against
+  Zulip before acting) and did no work in its session is stopped; its identity and conversation
+  are kept. `keep <hand>` exempts a hand until `keep <hand> off`, also across restarts, `rename`,
+  `stop` and revival; `list` marks it.
+  - Work is read from the session's log and those of its subagents and workflows. Claude: a message to the
+    hand (from people, a monitor, a scheduled wake-up …), a tool call or its result, by the times in the
+    transcript; its file's time says nothing, as Claude Code touches it in an idle hand too. The connector's
+    notices that its connection dropped or came back are not work, nor is an answer to them in words only.
+    Codex: any write to its rollout. agy: any ACP event but a usage count, counted anew after a restart of
+    the spawner. What the screen shows does not matter.
+  - A Claude hand with a tool call still open is not stopped, however long that takes. Other work that
+    leaves no trace in the log for 24 h does not keep a hand: a background shell command, a monitor or
+    scheduled wake-up that is silent that long, a single Codex call.
+  - A question or permission prompt that the spawner relayed keeps the hand for as long as it is open.
+    One it does not relay (any of Codex's) does not, unless it is an open tool call of Claude's.
+  - `/clear` begins another log, so for Claude every log in the project folder of the hand's directory
+    counts, with those of git worktrees that Claude made below it. Hands from before `workDir` share a
+    folder: work there in a session that is no hand's keeps them all. Codex's `/new` is not followed.
+  - A hand whose log cannot be found or read is not stopped; the spawner's log says why. That includes a
+    Claude hand that moved into a git worktree, as its transcript moves along.
+- **No sign of life**: a hand that says nothing for 10 minutes
   after starting gets a warning — it may not be connected. Messages during startup count;
   pre-launch messages do not, even if delivered late. Spawn time is rounded down to
   Zulip's seconds so same-second startup posts count. Activity uses message time,
@@ -858,7 +878,7 @@ agy encodes effort in its model ids: agy 1.5.21 lists
 ## Control configuration and upgrade notes
 
 - `creatorOnlyControls` is a boolean, default **false**: any caller allowed to use the
-  spawner may `rename`, switch models live, answer model menus, `press`, `interrupt`, answer permission
+  spawner may `rename`, `keep`, switch models live, answer model menus, `press`, `interrupt`, answer permission
   prompts, and revive with another model or home topic/stream. Set **true** to restrict
   those controls to creator/owner (with the adopted-hand exception below).
 - `ownerUserId` is optional: omitted or `null` means **no owner**, never implicit user 9.

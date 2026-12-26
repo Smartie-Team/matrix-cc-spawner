@@ -83,15 +83,21 @@ export class Provisioner {
 
   /**
    * Epoch ms of the newest message a hand's bot sent, anywhere. Asked with the
-   * bot's OWN key (`sender:me`), so posts in streams the spawner is not in
-   * count too. Bots' keys come from the owner's bot list.
+   * bot's OWN key, so posts in streams the spawner is not in count too.
+   * Without a channel operator Zulip searches only what the bot received,
+   * which leaves out its posts in public streams it is not subscribed to.
+   * Bots' keys come from the owner's bot list.
    */
   async lastPostOf(botEmail: string, makeClient: (c: ZulipCreds) => ZulipClient): Promise<number | undefined> {
     const bot = (await this.admin.ownedBots()).find((b) => b.username.toLowerCase() === botEmail.toLowerCase());
     if (!bot) throw new Error(`${botEmail} is not among the owner's bots`);
     const own = makeClient({ email: bot.username, key: bot.api_key, site: this.admin.site });
-    const [m] = await own.messages([{ operator: 'sender', operand: 'me' }], 'newest', 1, 0);
-    return m ? m.timestamp * 1000 : undefined;
+    const sender = { operator: 'sender', operand: bot.username };
+    const found = [
+      ...(await own.messages([sender], 'newest', 1, 0)),
+      ...(await own.messages([{ operator: 'streams', operand: 'public' }, sender], 'newest', 1, 0)),
+    ];
+    return found.length ? Math.max(...found.map((m) => m.timestamp)) * 1000 : undefined;
   }
 
   credsFor(bot: BotIdentity): ZulipCreds {

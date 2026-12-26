@@ -241,6 +241,10 @@ interface Hand {
   turnUsage?: unknown;
   version?: string;
   startedAt: number;
+  /** Turns and restores under way or waiting for their turn. */
+  queued: number;
+  /** When the last of them ended, or agy last sent anything but a token count. */
+  workedAt: number;
 }
 
 export interface AgyRuntimeDeps {
@@ -456,6 +460,14 @@ export class AgyRuntime {
     return { outcome: asked ? 'asked' : 'already-asked', graceMs };
   }
 
+  /** Epoch ms of the last thing the hand did: now while a turn or a restore is
+   *  under way or queued. What was before this run is not known, so it counts
+   *  from the restore. undefined: not managed, it has no process. */
+  lastWorkAt(key: string): number | undefined {
+    const h = this.hands.get(key);
+    return h?.queued ? Date.now() : h?.workedAt;
+  }
+
   models(entry: BotEntry): string[] | undefined {
     return this.hands.get(entry.tmuxSession)?.availableModels;
   }
@@ -499,12 +511,16 @@ export class AgyRuntime {
       key: entry.tmuxSession, entry, model, cwd,
       mcpServers: agyMcpServers(this.d.cfg, { tmuxSession: entry.tmuxSession, streamName, handDir: entry.handDir, workDir }),
       sessionId: '', procs: new Set(), chain: Promise.resolve(), stopping: false, loading: false, lines: [], partial: '',
-      tools: new Map(), exits: [], startedAt: Date.now(),
+      tools: new Map(), exits: [], startedAt: Date.now(), queued: 0, workedAt: Date.now(),
     };
   }
 
   private enqueue<T>(h: Hand, task: () => Promise<T>): Promise<T> {
-    const p = h.chain.then(task);
+    h.queued++;
+    const p = h.chain.then(task).finally(() => {
+      h.queued--;
+      h.workedAt = Date.now();
+    });
     h.chain = p.then(() => {}, () => {});
     return p;
   }
@@ -786,6 +802,7 @@ export class AgyRuntime {
     // output; anything from a child that is not (yet) the hand's is ignored.
     if (!update || h.loading || conn !== h.conn) return;
     const kind = update.sessionUpdate;
+    if (kind !== 'usage_update') h.workedAt = Date.now();
     if (kind === 'agent_message_chunk') {
       const content = update.content as { type?: string; text?: string } | undefined;
       if (content?.type === 'text' && typeof content.text === 'string') {

@@ -116,6 +116,7 @@ function formatDuration(seconds: number): string {
   return `${Math.floor(seconds / 3600)}h${Math.round((seconds % 3600) / 60)}m`;
 }
 
+const KEPT_OPEN = ' · 📌 stays open';
 const home = (e: Pick<BotEntry, 'streamName' | 'topic'>) => `#${e.streamName} > ${e.topic}`;
 
 export class SpawnerActions {
@@ -158,6 +159,8 @@ export class SpawnerActions {
         return { content: await this.model(inv, cmd) };
       case 'rename':
         return { content: await this.rename(inv, cmd.target, cmd.friendly) };
+      case 'keep':
+        return { content: this.keep(inv, cmd.target, cmd.off) };
       case 'models':
         return { content: modelsListing() };
       case 'list':
@@ -355,6 +358,7 @@ export class SpawnerActions {
       effort: prior ? prior.effort : effort,
       sessionId,
       spawnedBy: prior?.spawnedBy,
+      keepOpen: prior?.keepOpen,
       spawnedAt: now,
       lastActivity: now,
       status: 'provisioning',
@@ -551,7 +555,7 @@ export class SpawnerActions {
   }
 
   private ownerRefusal(entry: BotEntry): string {
-    return `Only this hand's creator (user ${entry.spawnedBy?.userId ?? 'unknown'}) or ${this.ownerDescription()} may rename it, rehome or change its model, send raw keys, interrupt it, or answer permission prompts when creatorOnlyControls is enabled.`;
+    return `Only this hand's creator (user ${entry.spawnedBy?.userId ?? 'unknown'}) or ${this.ownerDescription()} may rename it, mark it to stay open, rehome or change its model, send raw keys, interrupt it, or answer permission prompts when creatorOnlyControls is enabled.`;
   }
 
   private async rename(inv: Invocation, target: string, friendly: string): Promise<string> {
@@ -587,6 +591,16 @@ export class SpawnerActions {
     }
     registry.update(entry, { personaName: fullName, friendlyName: friendly, nameAliases: aliases, nameScheme: entry.nameScheme ?? 'bracket-v1' });
     return `Renamed **${oldName}** to **${fullName}**. Old names remain aliases; same bot, session, workdir and conversation.`;
+  }
+
+  private keep(inv: Invocation, target: string, off = false): string {
+    const { registry } = this.d;
+    const entry = registry.matchingHands(target)[0];
+    if (!entry) return `No hand matches \`${target}\` — try \`list\` or \`list stopped\`.`;
+    if (!this.canControl(inv, entry)) return this.ownerRefusal(entry);
+    registry.update(entry, { keepOpen: off ? undefined : true });
+    return off ? `**${entry.personaName}** is no longer marked to stay open: it is closed when idle, like any other hand.`
+      : `**${entry.personaName}** stays open: it is not closed for being idle. \`keep ${registry.commandTarget(entry)} off\` undoes this.`;
   }
 
   /** The display name the hand should carry now. An agy hand on agy's
@@ -737,7 +751,7 @@ export class SpawnerActions {
     const now = Date.now();
     const rows = alive.map(e => [
       listIdentity(e, this.d.registry), listText(modelLabel(e)), listHome(e),
-      listActivity(e.lastActivity, now) + (e.pendingQuestion ? ' · ⏸ blocked on a dialog' : '') + (e.degraded ? ' · ⚠️ degraded (agy session not restored)' : ''),
+      listActivity(e.lastActivity, now) + (e.pendingQuestion ? ' · ⏸ blocked on a dialog' : '') + (e.keepOpen ? KEPT_OPEN : '') + (e.degraded ? ' · ⚠️ degraded (agy session not restored)' : ''),
       listText(String(e.spawnedBy?.username || e.spawnedBy?.userId || 'unknown')),
     ]);
     return `${alive.length}/${this.d.config.maxSessions} hands:\n` + listTable(false, rows);
@@ -765,7 +779,7 @@ export class SpawnerActions {
     const rows = stopped.map(e => [
       listIdentity(e, this.d.registry), listText(modelLabel(e)), listHome(e),
       formatWorkdirSize(sizeMap.get(e)!) + (!e.workDir ? ' (shared projectDir)' : ''),
-      listActivity(e.lastActivity, now),
+      listActivity(e.lastActivity, now) + (e.keepOpen ? KEPT_OPEN : ''),
       listText(String(e.spawnedBy?.username || e.spawnedBy?.userId || 'unknown')),
     ]);
     return `${stopped.length} stopped hand(s):\n` + listTable(true, rows) + failures.join('\n');

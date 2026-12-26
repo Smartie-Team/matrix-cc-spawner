@@ -343,17 +343,46 @@ test('spawner restart: a new runtime resumes the stored session with session/loa
 test('reaper: agy hands are restored on reconcile, never marked died for lack of tmux; idle reap stops the child', async () => {
   const s = setup();
   const calls: string[] = [];
-  const agy = { owns: (e: Pick<BotEntry, 'engine'>) => e.engine === 'agy', resume: async (e: BotEntry) => { calls.push(`resume:${e.tmuxSession}`); }, stop: async (k: string) => { calls.push(`stop:${k}`); } };
+  const agy = { owns: (e: Pick<BotEntry, 'engine'>) => e.engine === 'agy', resume: async (e: BotEntry) => { calls.push(`resume:${e.tmuxSession}`); }, stop: async (k: string) => { calls.push(`stop:${k}`); }, lastWorkAt: () => workedAt };
+  let workedAt = Date.now();
   const tmux = { hasSession: async () => false, listSessions: async () => [], killSession: async (k: string) => { calls.push(`kill:${k}`); } } as unknown as Tmux;
-  const reaper = new Reaper(s.registry, tmux, s.notifier, { inactivityMs: 1000 }, async () => undefined, agy);
+  const reaper = new Reaper(s.registry, tmux, s.notifier, { inactivityMs: 1000 }, async () => undefined, async () => assert.fail('agy has no log'), agy);
   await reaper.reconcile();
   assert.equal(s.entry.status, 'alive');
   assert.deepEqual(calls, ['resume:ag-scout']);
   s.registry.update(s.entry, { lastActivity: new Date(Date.now() - 60_000).toISOString(), firstPostAt: new Date().toISOString() });
   await reaper.sweep();
+  assert.equal(s.entry.status, 'alive', 'it worked just now');
+  workedAt -= 60_000;
+  await reaper.sweep();
   assert.equal(s.entry.status, 'reaped');
   assert.equal(s.entry.endReason, 'reaped-idle');
   assert.deepEqual(calls, ['resume:ag-scout', 'stop:ag-scout']);
+});
+
+test('reaper: an agy hand that is being woken, or worked within the limit, is not stopped; a silent one is', async () => {
+  const s = setup();
+  const rt = s.runtime();
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1', firstPostAt: new Date().toISOString(), lastActivity: new Date(0).toISOString() });
+  const sweep = (inactivityMs: number) =>
+    new Reaper(s.registry, {} as Tmux, s.notifier, { inactivityMs }, async () => undefined, async () => assert.fail('agy has no log'), rt).sweep();
+  await sweep(60_000);
+  assert.equal(s.entry.status, 'alive', 'its first turn was just now');
+  // Its process dies, and a mention comes while it is being restored: no turn is running yet.
+  process.kill(s.log().findLast((l) => l.ev === 'recv')!.pid, 'SIGKILL');
+  await until(() => !rt.running('ag-scout'));
+  const woken = rt.prompt(s.entry, 'are you there?');
+  assert.equal(rt.peek('ag-scout', 1)!.busy, false);
+  await sweep(0);
+  await woken;
+  assert.match(rt.peek('ag-scout', 9)!.lines.join('\n'), /echo: are you there\?/);
+  assert.equal(s.entry.status, 'alive');
+  await new Promise((r) => setTimeout(r, 20));
+  await sweep(10);
+  assert.equal(s.entry.endReason, 'reaped-idle');
+  assert.equal(rt.has('ag-scout'), false);
 });
 
 function actionsFixture(s: ReturnType<typeof setup>) {

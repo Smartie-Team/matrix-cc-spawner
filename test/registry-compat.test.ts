@@ -19,6 +19,7 @@ for (const revision of ['b4bc984f', '0e76875']) test(`${revision} registry loads
   const e = registry.all()[0];
   assert.equal(registry.latestFor(e.personaName), e);
   assert.equal(e.friendlyName, undefined); assert.equal(e.nameAliases, undefined);
+  assert.ok(registry.all().every((old) => !old.keepOpen));
   registry.save();
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), JSON.parse(source));
   if (revision === '0e76875') assert.equal(e.spawnedBy, undefined, 'unknown authorship stays absent');

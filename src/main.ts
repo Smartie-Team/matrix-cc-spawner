@@ -88,7 +88,7 @@ async function main(): Promise<void> {
   const progress = new ProgressWatch({
     registry, host, tmux, notifier, watcher, agy, agentsHome: config.agentsHome, stallMs: config.stallNoticeMs ?? STALL_NOTICE_DEFAULT_MS,
   });
-  const reaper = new Reaper(registry, tmux, notifier, config, lastPost, agy);
+  const reaper = new Reaper(registry, tmux, notifier, config, lastPost, (e, ms) => progress.worked(e, ms), agy);
   const codexWake = new CodexWake(registry, notifier,
     (e, id) => provisioner.messageAsHand(e.botEmail, id, (c) => new ZulipClient(c)),
     (e, text) => queueCodex(host, config, e.sessionId, text));

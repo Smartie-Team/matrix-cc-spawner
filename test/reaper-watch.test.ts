@@ -61,7 +61,7 @@ function reaperSetup(e: BotEntry, lastPost: number | undefined) {
   const t = new FakeTmux();
   t.sessions.add(e.tmuxSession);
   const posts = new Posts();
-  const reaper = new Reaper(registry, t as unknown as Tmux, posts, { inactivityMs: 3600_000 }, async () => lastPost);
+  const reaper = new Reaper(registry, t as unknown as Tmux, posts, { inactivityMs: 3600_000 }, async () => lastPost, async () => false);
   return { registry, t, posts, reaper };
 }
 

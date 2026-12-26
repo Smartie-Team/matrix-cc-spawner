@@ -45,7 +45,7 @@ export interface SpawnerConfig {
   allowedResidents: (number | '*')[];
   /** Max concurrently alive hands. */
   maxSessions: number;
-  /** Reap a hand after this long without PUBLIC Zulip activity (default 24h). */
+  /** Reap a hand after this long without PUBLIC Zulip activity or work in its session log (default 24h). */
   inactivityMs: number;
   /** Reaper sweep interval (default 10 min). */
   reapIntervalMs: number;

@@ -107,7 +107,7 @@ journalctl -u cc-spawner -f
 
 ## Control policy / upgrading PR #8
 
-`creatorOnlyControls` defaults to `false`: allowed spawner callers can rename, switch
+`creatorOnlyControls` defaults to `false`: allowed spawner callers can rename, `keep`, switch
 models live, answer model menus, send raw keys, answer permission prompts, and revive
 with a different model or home topic/stream.
 Set it to `true` to restrict these to the hand's creator or configured owner.

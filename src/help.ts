@@ -116,6 +116,16 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
     examples: ['rename scout ranger'],
   },
   {
+    name: 'keep',
+    summary: 'keep a hand open however long it is idle',
+    usage: 'keep <name> [off]',
+    details: [
+      'Other hands are closed after 24 h (the operator can change this) without a post, a reaction or any work in their session, unless a question I relayed is still open.',
+      '`off` removes the mark. It survives `stop`, `rename` and coming back; `list` shows it.',
+    ],
+    examples: ['keep scout', 'keep scout off'],
+  },
+  {
     name: 'show', aliases: ['request', 'refresh'],
     summary: 'post again, in full, the request a hand is waiting on',
     usage: 'show [<name>]',

@@ -23,7 +23,7 @@
  * The same lines tell of a turn that a model error ended (turn-error.ts). That
  * has a notice of its own, one for each such turn, whatever `stallMs` is.
  */
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { AgyRuntime } from './agy.js';
 import { inferEngine } from './codex.js';
 import type { AgentHost } from './host.js';
@@ -38,6 +38,8 @@ const log = (msg: string) => console.log(`${new Date().toISOString()} [progress]
 
 /** The most that is read of a log in one pass. */
 const TAIL_BYTES = 4 * 1024 * 1024;
+/** The first look at the end of a log for the reaper; more only if that does not do. */
+const END_BYTES = 256 * 1024;
 /** A notice is posted on facts read within this time, or not in this pass. */
 const FRESH_MS = 3000;
 /** A check that takes longer than this is named in the log. */
@@ -213,6 +215,69 @@ function codexLine(turn: TurnLog, e: Json): Step {
   return ['session_meta', 'turn_context', 'token_usage_record', 'world_state'].includes(String(e.type)) ? 'none' : 'unclear';
 }
 
+/** The connector's own notice that its connection dropped or came back; it
+ *  tells every hand. What it relays from people has a number for message_id. */
+function isConnectionNotice(text: string): boolean {
+  const tags = text.match(/<channel\s[^>]*>/g) ?? [];
+  // Several messages may arrive as one text.
+  return /^\s*<channel\s/.test(text) && tags.every((tag) => /\smessage_id="system:zulip:/.test(tag));
+}
+
+/** Does this line of a Claude log say that the hand was addressed, by anything
+ *  but such a notice, or that it called a tool or got the result? A turn that
+ *  only answers a notice in words has no such line. */
+function claudeWork(e: Json): boolean {
+  const content = isObject(e.message) ? e.message.content : undefined;
+  if (e.type === 'assistant') return Array.isArray(content) && content.some((b) => isObject(b) && b.type === 'tool_use');
+  // What arrives during a turn is queued, then attached to it.
+  const said = e.type === 'user' ? content
+    : e.type === 'queue-operation' ? e.content
+    : e.type === 'attachment' && isObject(e.attachment) && e.attachment.type === 'queued_command' ? e.attachment.prompt : undefined;
+  if (typeof said === 'string') return !isConnectionNotice(said);
+  return Array.isArray(said) && said.some((b) => !isObject(b) || typeof b.text !== 'string' || !isConnectionNotice(b.text));
+}
+
+/**
+ * Does this Claude log, a session's or a subagent's, show work since `from`, or
+ * else a call that is still open? By the times in it: Claude Code touches the file
+ * of an idle session too. It is read from its end, as far back as it takes:
+ * past `from`, and to the end of a turn, before which no call is open. What is
+ * older than `launched` went with an earlier process.
+ */
+async function readClaudeEnd(host: AgentHost, path: string, launched: number, from: number): Promise<'work' | 'open' | 'idle'> {
+  const size = await host.size(path);
+  if (size === undefined) throw new Error(`a session log is gone (${path})`);
+  for (let bytes = END_BYTES; ; bytes *= 8) {
+    const start = Math.max(0, size - bytes);
+    const lines = (await host.readFrom(path, start)).toString('utf8').split('\n');
+    if (start > 0) lines.shift(); // cut short
+    const turn = newTurnLog();
+    const subagent = path.includes('/subagents/');
+    let past = start === 0;
+    let settled = start === 0;
+    for (const text of lines) {
+      let line: unknown;
+      try {
+        line = JSON.parse(text);
+      } catch {
+        continue;
+      }
+      if (!isObject(line)) continue;
+      const time = Date.parse(String(line.timestamp));
+      if (time < launched) {
+        past = settled = true;
+        continue;
+      }
+      if (time >= from && claudeWork(line)) return 'work';
+      // An attachment has the time it was queued at, which may be long before.
+      if (time < from && line.type !== 'attachment') past = true;
+      claudeStep(turn, subagent ? { ...line, isSidechain: false } : line);
+      if (turn.state === 'ended') settled = true;
+    }
+    if (past && settled) return turn.tools.size ? 'open' : 'idle';
+  }
+}
+
 /** Fold one line of the engine's log into `turn`. */
 export function readLogLine(engine: LogEngine, turn: TurnLog, line: Json): Step {
   return engine === 'codex' ? codexStep(turn, line) : claudeStep(turn, line);
@@ -314,6 +379,8 @@ export function stallNotice(s: { name: string; target: string; at: number; silen
 
 // ── the watch ──
 
+const writtenIn = (ms: number): string[] => ['-mmin', `-${Math.ceil(ms / 60_000)}`];
+
 interface Track {
   turn: TurnLog;
   failed: FailureLog;
@@ -351,7 +418,7 @@ export class ProgressWatch {
     host: AgentHost;
     tmux: Tmux;
     notifier: Notifier;
-    watcher: Pick<TranscriptWatcher, 'transcriptPath' | 'handPane'>;
+    watcher: Pick<TranscriptWatcher, 'transcriptPath' | 'handPane' | 'handLogs'>;
     agy?: Pick<AgyRuntime, 'turnInFlight'>;
     agentsHome: string;
     /** config.stallNoticeMs; 0 = off. */
@@ -472,7 +539,7 @@ export class ProgressWatch {
 
   private async checkStall(entry: BotEntry, engine: LogEngine, t: Track): Promise<void> {
     if (!(await this.silent(entry, engine, t))) return;
-    if (engine === 'claude' && (await this.subagentsWork(entry))) return this.restart(t);
+    if (engine === 'claude' && (await this.subagentsWork(entry, this.d.stallMs))) return this.restart(t);
     // The reads may have taken long, and commands went on meanwhile: the turn
     // may have ended, the hand may be stopped. Only fresh facts are told.
     const began = this.now();
@@ -555,7 +622,10 @@ export class ProgressWatch {
       t.failed = newFailureLog();
       t.offset = t.workAt = undefined;
     };
-    t.path ??= engine === 'claude' ? this.d.watcher.transcriptPath(entry.sessionId, entry.workDir) : await this.findRollout(entry, t);
+    if (t.path === undefined && (t.missedAt === undefined || this.now() - t.missedAt >= ROLLOUT_RETRY_MS)) {
+      t.path = await this.logPath(entry, engine);
+      t.missedAt = t.path ? undefined : this.now();
+    }
     const size = t.path === undefined ? undefined : await this.d.host.size(t.path);
     if (size === undefined) {
       lost();
@@ -600,24 +670,55 @@ export class ProgressWatch {
     return { step, first, at };
   }
 
-  /** Codex files a session under the day it began: sessions/Y/M/D/rollout-<time>-<id>.jsonl. */
-  private async findRollout(entry: BotEntry, t: Track): Promise<string | undefined> {
+  /**
+   * Has a Claude or Codex hand, or a subagent or workflow of its, worked in the
+   * last `ms`? Codex writes to a rollout only then; for Claude see
+   * readClaudeEnd. Rejects when the log is not found or cannot be looked at.
+   */
+  async worked(entry: BotEntry, ms: number): Promise<boolean> {
+    if ((entry.engine ?? inferEngine(entry.model)) !== 'codex') {
+      const logs = await this.d.watcher.handLogs(entry);
+      if (!logs) throw new Error(`its session log was not found (${this.d.watcher.transcriptPath(entry.sessionId, entry.workDir)})`);
+      const open = new Map<string, boolean>();
+      for (const path of logs) {
+        const end = await readClaudeEnd(this.d.host, path, Date.parse(entry.spawnedAt), this.now() - ms);
+        if (end === 'work') return true;
+        // After `/clear` a running subagent's log goes on in the new session's
+        // folder. The old one ends in the middle: its last call is not open
+        // if the other's is not.
+        open.set(basename(path), end === 'open' && open.get(basename(path)) !== false);
+      }
+      return [...open.values()].includes(true);
+    }
+    const path = await this.logPath(entry, 'codex');
+    if (path === undefined) throw new Error('its session log was not found');
+    if ((await this.find(path, ...writtenIn(ms))) !== undefined) return true;
+    // A Codex subagent has a rollout of its own; its first line names the session it belongs to.
+    return (await this.find(this.rollouts, '-name', 'rollout-*.jsonl', ...writtenIn(ms),
+      '-exec', 'sh', '-c', 'head -n 1 "$1" | grep -qF "$2"', 'sh', '{}', `"session_id":"${entry.sessionId}"`, ';')) !== undefined;
+  }
+
+  private get rollouts(): string {
+    return join(this.d.agentsHome, '.codex', 'sessions');
+  }
+
+  /** Where the hand's log is. Codex files a session under the day it began:
+   *  sessions/Y/M/D/rollout-<time>-<id>.jsonl. */
+  private async logPath(entry: BotEntry, engine: LogEngine): Promise<string | undefined> {
+    if (engine === 'claude') return this.d.watcher.transcriptPath(entry.sessionId, entry.workDir);
     if (!/^[0-9a-f-]{36}$/i.test(entry.sessionId)) return undefined;
-    if (t.missedAt !== undefined && this.now() - t.missedAt < ROLLOUT_RETRY_MS) return undefined;
-    const found = await this.find(join(this.d.agentsHome, '.codex', 'sessions'), '-name', `rollout-*-${entry.sessionId}.jsonl`);
-    t.missedAt = found ? undefined : this.now();
-    return found;
+    return this.find(this.rollouts, '-name', `rollout-*-${entry.sessionId}.jsonl`);
   }
 
-  /** Subagents write logs of their own, in a folder named after the session. */
-  private async subagentsWork(entry: BotEntry): Promise<boolean> {
+  /** Subagents and workflows write logs of their own, in a folder named after the session. */
+  private async subagentsWork(entry: BotEntry, ms: number): Promise<boolean> {
     const dir = this.d.watcher.transcriptPath(entry.sessionId, entry.workDir).replace(/\.jsonl$/, '');
-    return (await this.find(dir, '-mmin', `-${Math.ceil(this.d.stallMs / 60_000)}`)) !== undefined;
+    return (await this.find(dir, ...writtenIn(ms))) !== undefined;
   }
 
-  /** The first file under `dir` that passes `tests`. */
-  private async find(dir: string, ...tests: string[]): Promise<string | undefined> {
-    const { stdout } = await this.d.host.exec('sh', ['-c', '[ -d "$1" ] || exit 0; exec find "$@" -type f -print -quit', 'sh', dir, ...tests]);
+  /** The first file at or under `path` that passes `tests`. */
+  private async find(path: string, ...tests: string[]): Promise<string | undefined> {
+    const { stdout } = await this.d.host.exec('sh', ['-c', '[ -e "$1" ] || exit 0; exec find -H "$@" -print -quit', 'sh', path, '-type', 'f', ...tests]);
     return stdout.trim() || undefined;
   }
 }

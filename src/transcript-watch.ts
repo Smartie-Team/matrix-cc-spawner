@@ -24,7 +24,7 @@
  * the offset.
  */
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { inferEngine } from './codex.js';
 import type { AgentHost } from './host.js';
 import { shq } from './launcher.js';
@@ -182,6 +182,8 @@ interface PendingFallback {
 
 export class TranscriptWatcher {
   private readonly pending = new Map<string, PendingFallback>();
+  /** Questions that were not on screen at a sweep (see dropAnswered). */
+  private readonly offScreen = new WeakSet<PendingQuestion>();
   /** AskUserQuestion tool_use ids seen per hand — the matching tool_result is the resolution. */
   private readonly questionUses = new Map<string, Set<string>>();
   /** Per hand (tmux session): the pane its screen was last read from, proven
@@ -215,6 +217,29 @@ export class TranscriptWatcher {
 
   transcriptPath(sessionId: string, workDir?: string): string {
     return transcriptPath(this.paths.agentsHome, workDir ?? this.paths.projectDir, sessionId);
+  }
+
+  /**
+   * The logs written since a Claude hand's launch that are its own or may be;
+   * undefined when its session's is not found. `/clear` begins another session,
+   * which the registry does not know: so all sessions in the hand's project folder, and in those of git worktrees made below its
+   * directory (a session moves there with the hand), but for those of other
+   * hands. Hands from before `workDir` share a folder: a session in it that is
+   * nobody's may be any of theirs.
+   */
+  async handLogs(entry: BotEntry): Promise<string[] | undefined> {
+    const own = this.transcriptPath(entry.sessionId, entry.workDir);
+    if ((await this.host.size(own)) === undefined) return undefined;
+    const minutes = Math.ceil((Date.now() - Date.parse(entry.spawnedAt)) / 60_000) + 1;
+    const { stdout } = await this.host.exec('sh', ['-c',
+      'm=$2; set -- "$1" "$1"-*-claude-worktrees-*; [ -d "$2" ] || set -- "$1"; exec find -H "$@" -type f -name "*.jsonl" -mmin "-$m"',
+      'sh', dirname(own), String(minutes)]);
+    const others = new Set(this.registry.all().filter((e) => e.tmuxSession !== entry.tmuxSession).map((e) => e.sessionId));
+    const projects = dirname(dirname(own));
+    return stdout.split('\n').filter((path) => {
+      const session = path.slice(projects.length + 1).split('/')[1]?.replace(/\.jsonl$/, '');
+      return session !== undefined && !others.has(session);
+    });
   }
 
   async sweep(): Promise<void> {
@@ -525,7 +550,10 @@ export class TranscriptWatcher {
 
   /** Unresolved tool_uses from the transcript's tail; undefined without a transcript. */
   private async pendingToolUses(entry: BotEntry): Promise<OpenToolUse[] | undefined> {
-    const path = this.transcriptPath(entry.sessionId, entry.workDir);
+    return this.openIn(this.transcriptPath(entry.sessionId, entry.workDir));
+  }
+
+  private async openIn(path: string): Promise<OpenToolUse[] | undefined> {
     const size = await this.host.size(path);
     if (size === undefined) return undefined;
     const from = Math.max(0, size - TOOL_USE_TAIL_BYTES);
@@ -574,7 +602,23 @@ export class TranscriptWatcher {
     this.given.delete(entry.tmuxSession);
     // Permission prompts leave no marker we can key on: the dialog vanishing IS the resolution.
     if (isPermission(entry)) await this.resolvePermission(entry);
+    else if (entry.pendingQuestion) await this.dropAnswered(entry, entry.pendingQuestion);
     await this.restore(entry);
+  }
+
+  /** A question's answer is told of when the transcript brings it (check) — if
+   *  the call that asked is known, which it is not after a restart. So one that
+   *  is off screen for a second sweep, and that no open call in the hand's
+   *  sessions asks, is over. Without a transcript that cannot be told. */
+  private async dropAnswered(entry: BotEntry, pending: PendingQuestion): Promise<void> {
+    if (!this.offScreen.has(pending)) return void this.offScreen.add(pending);
+    const logs = await this.handLogs(entry);
+    if (!logs) return;
+    for (const path of logs) {
+      if (!path.includes('/subagents/') && (await this.openIn(path))?.some((use) => use.name === 'AskUserQuestion')) return;
+    }
+    log(`${entry.personaName}: its question is no longer open — closed it out`);
+    this.registry.update(entry, { pendingQuestion: undefined });
   }
 
   /** The post of a prompt that could be answered from here was made by an

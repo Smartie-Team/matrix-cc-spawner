@@ -77,6 +77,8 @@ export interface BotEntry {
   firstPostAt?: string;
   /** The "hasn't said anything since spawn" warning was posted. */
   silenceWarned?: boolean;
+  /** Never closed for idleness (`keep`). */
+  keepOpen?: boolean;
   status: BotStatus;
   /** Why the entry left 'alive' (reaped-idle | died | stopped by …). */
   endReason?: string;

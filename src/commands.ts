@@ -24,6 +24,7 @@ export type Command =
   /** `anyClaudeId` (`engine=claude`): a Claude hand takes an id that names another engine's model. */
   | { kind: 'model'; target: string; model?: string; effort?: string; anyClaudeId?: boolean }
   | { kind: 'rename'; target: string; friendly: string }
+  | { kind: 'keep'; target: string; off?: boolean }
   | { kind: 'models' }
   | { kind: 'list'; stopped?: boolean; bySize?: boolean; creator?: 'mine' | 'unknown' | number }
   | { kind: 'delete'; target: string; confirm?: boolean; forceLegacy?: boolean; legacyToken?: string }
@@ -516,6 +517,11 @@ function parseVerb(body: string): Command {
       if (trailing) return trailing;
       if (!FRIENDLY_RE.test(tokens[2])) return { kind: 'help', error: `bad name \`${tokens[2]}\` — use 1-24 chars of [A-Za-z0-9-]` };
       return { kind: 'rename', target: tokens[1], friendly: tokens[2] };
+    }
+    case 'keep': {
+      const off = tokens[2]?.toLowerCase() === 'off';
+      if (!tokens[1] || (tokens[2] && !off)) return { kind: 'help', error: 'keep needs a hand and optional off — `keep <name> [off]`' };
+      return extra(3) ?? { kind: 'keep', target: tokens[1], ...(off ? { off } : {}) };
     }
     case 'models':
       return extra(1) ?? { kind: 'models' };

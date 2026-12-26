@@ -27,12 +27,13 @@ import { basename, join } from 'node:path';
 import type { AgyRuntime } from './agy.js';
 import { inferEngine } from './codex.js';
 import type { AgentHost } from './host.js';
+import { peekLine, shortName, statusNote } from './notices.js';
 import type { Notifier } from './notifier.js';
 import { parseDialogPane } from './question.js';
 import type { BotEntry, Registry } from './registry.js';
 import type { Tmux } from './tmux.js';
 import type { TranscriptWatcher } from './transcript-watch.js';
-import { leftMenu, newFailureLog, readFailureLine, turnErrorNotice, zulipTime, type FailureLog, type TurnFailure } from './turn-error.js';
+import { leftMenu, newFailureLog, readFailureLine, turnErrorNotice, type FailureLog, type TurnFailure } from './turn-error.js';
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} [progress] ${msg}`);
 
@@ -358,23 +359,18 @@ export function readWorkScreen(engine: LogEngine, screen: string): WorkScreen {
 
 const minutes = (ms: number): string => (ms < 60_000 ? `${Math.floor(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min`);
 
-/**
- * A note in a hand's topic that the hand itself may read, often much later: for
- * people, about the hand in the third person, what was seen and when, no
- * mention, and nothing the hand could take as addressed to it.
- */
-export function statusNote(name: string, at: number, observed: string, forPeople = ''): string {
-  return `ℹ️ Automatic status note for people — at ${zulipTime(at)}, ${observed}\n${forPeople ? `${forPeople} ` : ''}**${name}** has nothing to do or answer here.`;
-}
-
 const TOOL_NAME_RE = /^[A-Za-z][\w.:-]{0,63}$/;
 
-export function stallNotice(s: { name: string; target: string; at: number; silentMs: number; atLeast?: boolean; tool?: string }): string {
+export function stallNotice(s: { entry: BotEntry; hand: string; silentMs: number; atLeast?: boolean; tool?: string }): string {
+  const name = shortName(s.entry);
   // A tool's name, never words that may be a command's.
-  const call = s.tool && TOOL_NAME_RE.test(s.tool) ? ` (open tool call: \`${s.tool}\`)` : '';
-  return statusNote(s.name, s.at,
-    `**${s.name}** was in the middle of a turn and had shown no progress for ${s.atLeast ? 'at least ' : ''}${minutes(s.silentMs)}${call}. It may have been stuck, or running something long.`,
-    `People can look with \`peek ${s.target}\` or end the turn with \`interrupt ${s.target}\`.`);
+  const tool = s.tool && TOOL_NAME_RE.test(s.tool) ? s.tool : undefined;
+  return statusNote(name, [
+    `⏳ **${name}** has shown no progress for ${s.atLeast ? 'at least ' : ''}${minutes(s.silentMs)}${tool ? ` while running \`${tool}\`` : ''}. ` +
+      `It may be stuck, or ${tool ? 'the command is just long' : 'just busy with something long'}.`,
+    peekLine(s.entry, s.hand),
+    `- \`interrupt ${s.hand}\`: stop this turn, the conversation is kept`,
+  ].join('\n'));
 }
 
 // ── the watch ──
@@ -532,8 +528,8 @@ export class ProgressWatch {
   }
 
   private async postFailure(entry: BotEntry, engine: LogEngine, failure: TurnFailure, menu: ReturnType<typeof leftMenu>): Promise<boolean> {
-    const content = turnErrorNotice({ name: entry.personaName, engine, target: this.d.registry.commandTarget(entry), failure, menu, now: this.now() });
-    log(`${entry.personaName}: ${content}`);
+    const content = turnErrorNotice({ name: shortName(entry), engine, hand: this.d.registry.commandTarget(entry), failure, menu, now: this.now() });
+    log(`${entry.personaName}: ${content.replace(/\n+/g, ' ')}`);
     return (await this.d.notifier.postHome(entry, content)) !== undefined;
   }
 
@@ -610,8 +606,8 @@ export class ProgressWatch {
 
   private async post(entry: BotEntry, silentMs: number, atLeast: boolean, tool?: string): Promise<boolean> {
     if (this.stopped) return false;
-    const content = stallNotice({ name: entry.personaName, target: this.d.registry.commandTarget(entry), at: this.now(), silentMs, atLeast, tool });
-    log(`${entry.personaName}: ${content.replace(/\n/g, ' ')}`);
+    const content = stallNotice({ entry, hand: this.d.registry.commandTarget(entry), silentMs, atLeast, tool });
+    log(`${entry.personaName}: ${content.replace(/\n+/g, ' ')}`);
     return (await this.d.notifier.postHome(entry, content)) !== undefined;
   }
 

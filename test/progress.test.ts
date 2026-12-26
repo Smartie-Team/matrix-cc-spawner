@@ -57,6 +57,7 @@ const LOG = {
 const CLAUDE_API_ERROR = { type: 'assistant', isApiErrorMessage: true, message: { role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 400' }] } };
 const CLAUDE_ESC = { type: 'user', interruptedMessageId: 'm', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } };
 const CODEX_ESC = { type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } };
+const FOR_PEOPLE = "\n\n*For people. scout doesn't need to reply.*";
 const CODEX_ID = '01a2a381-2753-7943-9a34-be3a96f06586';
 
 function setup(engine: Engine, stallMs = 5 * MIN) {
@@ -145,9 +146,9 @@ for (const engine of ['claude', 'codex'] as const) {
     s.log(...LOG[engine].noise);
     await s.pass(40_000, busy[engine]);
     assert.equal(s.posts.length, 1);
-    assert.equal(s.posts[0], `ℹ️ Automatic status note for people — at <time:2026-12-23T15:05:00Z>, **${s.name}** was in the middle of a turn and had shown no progress for 5 min ` +
-      `(open tool call: \`${engine === 'claude' ? 'Bash' : 'exec'}\`). It may have been stuck, or running something long.\n` +
-      `People can look with \`peek scout\` or end the turn with \`interrupt scout\`. **${s.name}** has nothing to do or answer here.`);
+    assert.equal(s.posts[0], `⏳ **scout** has shown no progress for 5 min while running \`${engine === 'claude' ? 'Bash' : 'exec'}\`. It may be stuck, or the command is just long.
+- \`peek scout\`: see its screen
+- \`interrupt scout\`: stop this turn, the conversation is kept${FOR_PEOPLE}`);
     await s.pass(60 * MIN, busy[engine]);
     assert.equal(s.posts.length, 1);
     // Progress in the log, then silence again.
@@ -156,7 +157,7 @@ for (const engine of ['claude', 'codex'] as const) {
     assert.equal(s.posts.length, 1);
     await s.pass(2 * MIN, busy[engine]);
     assert.equal(s.posts.length, 2);
-    assert.doesNotMatch(s.posts[1], /open tool call/);
+    assert.match(s.posts[1], /^⏳ \*\*scout\*\* has shown no progress for 5 min\. It may be stuck, or just busy with something long\.\n/);
     // Progress on the screen alone.
     const more = (sec: number) => busy[engine](sec, ['  Receiving objects: 45%']);
     await s.pass(4 * MIN, more);
@@ -234,20 +235,20 @@ for (const engine of ['claude', 'codex'] as const) {
     assert.match(await s.run('interrupt scout', 2), /^@_\*\*Tester\|2\*\* Only this hand's creator/);
     assert.deepEqual(s.keys, []);
     const done = await s.run('interrupt scout');
-    assert.match(done, new RegExp(`the turn of \\*\\*${s.name.replace(/[[\]]/g, '\\$&')}\\*\\* was interrupted on request \\(Esc\\), and it ended\\. Its session was kept; a new mention continues it\\.`));
+    assert.match(done, /\*\*scout\*\*: turn stopped\..* The conversation is kept, mention it to continue\./);
     assert.deepEqual(s.keys, [['Escape']]);
     const none = await s.run('interrupt scout');
-    assert.match(none, /showed no running turn, so nothing was sent\./);
+    assert.match(none, /shows no running turn, so nothing was stopped\./);
     s.registry.update(s.entry, { pendingQuestion: { sig: 'x', postedAt: '', questions: [] } as never });
     const asked = await s.run('interrupt scout');
-    assert.match(asked, /had a question or permission prompt open, which an interrupt would have rejected, so nothing was sent\.\nPeople can answer it with `answer scout <choice>` or dismiss it with `answer scout esc`\./);
+    assert.match(asked, /is waiting for an answer, so nothing was stopped\./);
     assert.deepEqual(s.keys, [['Escape']]);
     s.registry.update(s.entry, { pendingQuestion: undefined });
     s.screen = busy[engine](9);
     s.onKey = () => {};
     const still = await s.run('interrupt scout');
-    assert.match(still, /Esc was sent to .* on request, and its screen still showed a running turn\./);
-    for (const reply of [done, none, asked, still]) assertNoteForPeople(reply, s.name, 'Tester|1');
+    assert.match(still, /was told to stop, but its screen still shows a running turn\./);
+    for (const reply of [done, none, asked, still]) assertNoteForPeople(reply, 'scout', 'Tester|1');
   });
 }
 
@@ -255,23 +256,24 @@ test('interrupt: a dialog on the screen gets no Esc, posted or not; an unreadabl
   const s = await working('claude');
   s.screen = CLAUDE_ASK;
   const reply = await s.run('interrupt scout');
-  assert.match(reply, /question or permission prompt open/);
-  assertNoteForPeople(reply, s.name, 'Tester|1');
+  assert.match(reply, /is waiting for an answer/);
+  assertNoteForPeople(reply, 'scout', 'Tester|1');
   assert.match(await s.run('interrupt nobody'), /^@_\*\*Tester\|1\*\* No running hand matches/);
   s.screen = claudeTool(3);
-  s.watcher.handPane = async () => { throw new HandPaneError('its own pane is gone', 'its own pane was gone'); };
+  s.watcher.handPane = async () => { throw new HandPaneError('its own pane is gone', 'its own pane is gone'); };
   const lost = await s.run('interrupt scout');
-  assert.match(lost, /the terminal pane of .* could not be told for certain \(its own pane was gone\), so nothing was sent\.\n/);
-  assertNoteForPeople(lost, s.name, 'Tester|1');
+  assert.match(lost, /The terminal of \*\*scout\*\* is out of reach \(its own pane is gone\), so nothing was stopped\.\n/);
+  assertNoteForPeople(lost, 'scout', 'Tester|1');
   assert.deepEqual(s.keys, []);
 });
 
 test('the notice is a note for people, also when the hand reads it later', () => {
   for (const tool of [undefined, 'Bash', 'mcp__zulip__send_message', 'Run `x`\n@**all**', 'curl -H "Authorization: Bearer s3cret"', 'TOKEN=s3cret', 'https://x/s3cret']) {
-    const text = stallNotice({ name: '[ag-neon-4/h] scout', target: 'scout', at: T0, silentMs: 36 * MIN, tool });
-    assert.match(text, /had shown no progress for 36 min/);
-    assertNoteForPeople(text, '[ag-neon-4/h] scout');
-    assert.equal(text.includes(`open tool call: \`${tool}\``), tool === 'Bash' || tool === 'mcp__zulip__send_message', 'a tool name, or nothing');
+    const text = stallNotice({ entry: { suffix: 'scout', engine: 'agy', model: 'neon-4' } as BotEntry, hand: 'scout', silentMs: 36 * MIN, tool });
+    assert.match(text, /has shown no progress for 36 min/);
+    assertNoteForPeople(text, 'scout');
+    assert.match(text, /`peek scout`: see its latest output/);
+    assert.equal(text.includes(`while running \`${tool}\``), tool === 'Bash' || tool === 'mcp__zulip__send_message', 'a tool name, or nothing');
     assert.doesNotMatch(text, /s3cret/);
   }
 });
@@ -369,40 +371,56 @@ test('the working screen of Claude: footer hint or live status row, never quoted
   assert.deepEqual(readWorkScreen('claude', claude(['❯ x'], '✻ 500 broken · retrying in 16s · attempt 6/10')).rows, readWorkScreen('claude', claude(['❯ x'], '✻ 500 broken · retrying in 2s · attempt 7/10')).rows);
 });
 
-/** The post with its time taken out, for comparing whole texts. */
-const timeless = (post: string) => post.replace(/<time:[^>]+>/g, '<time:T>');
-
 test('interrupt, as posted in the topic: the whole text of every outcome, for every engine', async () => {
-  const lead = '@_**Tester|1** ℹ️ Automatic status note for people — at <time:T>, ';
+  const lead = '@_**Tester|1** ';
+  const look = '- `peek scout`: see its screen';
+  const again = '- `interrupt scout`: try again';
   for (const engine of ['claude', 'codex'] as const) {
     const s = await working(engine);
-    const end = `**${s.name}** has nothing to do or answer here.`;
-    const posted = async () => { const text = await s.run('interrupt scout'); assertNoteForPeople(text, s.name, 'Tester|1'); return timeless(text); };
-    assert.equal(await posted(), `${lead}Esc was sent to **${s.name}** on request, and its screen still showed a running turn. The turn may have needed longer to end, or a message that was waiting may have started the next one.${engine === 'codex' ? ' If the turn ended later, Codex holds back mentions until a line is sent in its terminal.' : ''}\nPeople can look with \`peek scout\`. ${end}`);
+    const wake = engine === 'codex' ? ['- `press scout hello enter`: wake it up if it ignores mentions, but only when its screen shows an empty input box and no running turn'] : [];
+    const says = async (...lines: string[]) => {
+      const text = await s.run('interrupt scout');
+      assertNoteForPeople(text, 'scout', 'Tester|1');
+      assert.equal(text, lead + lines.join('\n') + FOR_PEOPLE);
+    };
+    await says('⏳ **scout** was told to stop, but its screen still shows a running turn. It may need a moment, or a waiting message has started the next turn.',
+      look, again, ...wake);
     s.onKey = () => { s.screen = idle[engine]; };
-    assert.equal(await posted(), `${lead}the turn of **${s.name}** was interrupted on request (Esc), and it ended. Its session was kept; a new mention continues it.${engine === 'codex' ? ' A command the hand had started may still be running.' : ''}\n${end}`);
-    assert.equal(await posted(), `${lead}the screen of **${s.name}** showed no running turn, so nothing was sent.\nPeople who see one in \`peek scout\` can send the key with \`press scout esc\`. ${end}`);
+    await says(`⏹️ **scout**: turn stopped.${engine === 'codex' ? ' A command it started may still be running.' : ''} The conversation is kept, mention it to continue.`);
+    await says('ℹ️ **scout** shows no running turn, so nothing was stopped.', look, '- `press scout esc`: stop it anyway, if its screen shows a turn', ...wake);
     s.registry.update(s.entry, { pendingQuestion: { sig: 'x', postedAt: '', questions: [] } as never });
-    assert.equal(await posted(), `${lead}**${s.name}** had a question or permission prompt open, which an interrupt would have rejected, so nothing was sent.\nPeople can answer it with \`answer scout <choice>\` or dismiss it with \`answer scout esc\`. ${end}`);
+    await says('ℹ️ **scout** is waiting for an answer, so nothing was stopped.',
+      '- `show scout`: post the question again', '- `answer scout <choice>`: answer it', '- `answer scout esc`: dismiss it');
+    s.registry.update(s.entry, { pendingQuestion: undefined });
+    s.screen = busy[engine](9);
+    const { sendIfAlone } = s.tmux;
+    s.tmux.sendIfAlone = async () => { throw new Error('tmux: s3cret'); };
+    await says('⚠️ **scout** may still be working, it is not certain that the stop reached it.', look, again, ...wake);
+    s.tmux.sendIfAlone = sendIfAlone;
+    const { handPane } = s.watcher;
+    s.watcher.handPane = async () => { throw new HandPaneError('x', 'its tmux session is gone'); };
+    await says('⚠️ The terminal of **scout** is out of reach (its tmux session is gone), so nothing was stopped.', '- fix that in tmux, then `interrupt scout`: try again',
+      `- or \`stop scout\`, then in its home topic \`spawn ${s.entry.model} name=scout\`: restart it, the conversation is kept`);
+    s.watcher.handPane = async () => { throw new HandPaneError('the panes changed'); };
+    await says('⚠️ The terminal of **scout** is out of reach, so nothing was stopped.', again);
+    s.watcher.handPane = handPane;
     s.onCapture = async () => { throw new Error('tmux: s3cret'); };
-    assert.equal(await posted(), `${lead}the screen of **${s.name}** could not be read, so nothing was sent.\n${end}`);
+    await says('⚠️ The screen of **scout** could not be read, so nothing was stopped.', again);
     assert.equal(s.keys.length, 2);
   }
   const s = setup('claude').raw;
-  s.registry.update(s.entry, { engine: 'agy', personaName: '[ag-gemini-4-neon] scout' });
-  const name = s.entry.personaName;
-  const end = `**${name}** has nothing to do or answer here.`;
-  const later = `the turn had not ended yet. If agy does not end it within 30 s of the request, the spawner will try to stop its process; a second notice says whether that worked and how to bring **${name}** back.\nPeople can look with \`peek scout\`. ${end}`;
+  s.registry.update(s.entry, { engine: 'agy', personaName: '[ag-gemini-4-neon] scout', friendlyName: 'ranger' });
+  const later = 'asked to stop, but its turn has not ended yet. If it does not end within 30 s of the request, the spawner tries to stop its process, and a note in its home topic says how to bring it back.\n- `peek ranger`: see its latest output';
   for (const [outcome, text] of [
-    ['no-turn', `**${name}** had no turn running, so nothing was cancelled.\n${end}`],
-    ['ended', `the turn of **${name}** was cancelled on request, and it ended. Its session was kept; a new mention continues it.\n${end}`],
-    ['asked', `agy was asked to cancel the turn of **${name}**, and ${later}`],
-    ['already-asked', `a cancel of the turn of **${name}** was already under way, and ${later}`],
+    ['no-turn', 'ℹ️ **ranger** has no turn running, so nothing was stopped.'],
+    ['ended', '⏹️ **ranger**: turn stopped. The conversation is kept, mention it to continue.'],
+    ['asked', `⏳ **ranger** was ${later}`],
+    ['already-asked', `⏳ **ranger** was already ${later}`],
   ] as const) {
     s.agy = { interrupt: async () => ({ outcome, graceMs: 30_000 }) };
-    const posted = await s.run('interrupt scout');
-    assertNoteForPeople(posted, name, 'Tester|1');
-    assert.equal(timeless(posted), lead + text);
+    const posted = await s.run('interrupt ranger');
+    assertNoteForPeople(posted, 'ranger', 'Tester|1');
+    assert.equal(posted, `${lead}${text}\n\n*For people. ranger doesn't need to reply.*`);
   }
   assert.match(await s.run('interrupt scout', 2), /^@_\*\*Tester\|2\*\* Only this hand's creator/);
 });
@@ -458,7 +476,7 @@ test('codex: asking after a silent command is no progress; the notice names the 
     assert.deepEqual(s.posts, [], tool);
     await ask(12);
     assert.equal(s.posts.length, 1, tool);
-    assert.match(s.posts[0], new RegExp(`had shown no progress for 5 min \\(open tool call: \`${tool}\`\\)`));
+    assert.match(s.posts[0], new RegExp(`has shown no progress for 5 min while running \`${tool}\``));
     // Something new, then nothing again.
     const news = {
       'new output': [cxCall('n', 'write_stdin', { session_id: 31, chars: '' }), cxAnswer('n', `${DIRECT}45%\n`)],
@@ -609,30 +627,35 @@ test('codex: the box is told from a placeholder by its dimness, colours aside', 
 });
 
 test('codex: interrupt, as posted in the topic: what became of the queue', async () => {
-  const command = ' A command the hand had started may still be running.';
-  const until = 'Codex holds back mentions until a line is sent in its terminal.';
-  const lost = 'its pane could no longer be proven (gone, or synchronize-panes on)';
-  const fix = 'People can put that right in tmux and then';
+  const ended = 'turn stopped. A command it started may still be running.';
+  const next = 'turn stopped. It has already started the next one, a mention comes after that. A command from before may still be running.';
+  const look = '- `peek scout`: see its screen';
+  const lost = 'Its terminal is out of reach (its pane is gone, or synchronize-panes is on)';
+  const restart = '- or `stop scout`, then in its home topic `spawn gpt-6.2-sol name=scout`: restart it, the conversation is kept';
+  const works = `${ended} The conversation is kept, mention it to continue.`;
   type Tui = ReturnType<typeof fakeCodex>;
-  const cases: [(t: Tui) => void, string][] = [
-    [() => {}, `A line saying so was typed in its terminal, since Codex holds back mentions after Esc until a line is sent there. Its session was kept; mentions that were waiting and new ones continue it.${command}\n`],
-    [(t) => { t.afterEsc = 'ended'; }, `Its session was kept; a new mention continues it.${command}\n`],
-    [(t) => { t.box = 'half typed'; }, `Its input box held text that was not sent, so nothing was typed, and ${until}${command}\nPeople can look with \`peek scout\` and send that text with \`press scout enter\`. `],
-    [(t) => { t.onEsc = () => { t.menu = true; }; }, `Its screen could not be read for certain after that, so nothing was typed. After Esc, ${until}${command}\nPeople can look with \`peek scout\`. `],
-    [(t) => { t.onText = () => { t.turn = 'running'; }; }, `Another turn had begun by then; mentions follow after that one.${command}\n`],
-    [(t) => { t.onText = () => { t.box += 'x'; }; }, `A line was typed in its terminal so that it takes up mentions again, but it was not seen to be sent. Until then ${until}${command}\nPeople can look with \`peek scout\` and send the line with \`press scout enter\`. `],
-    [(t) => { t.onEsc = () => { t.shared = true; }; }, `Nothing was typed after that, because ${lost}. After Esc, ${until}${command}\n${fix} send a line there. `],
-    [(t) => { t.onText = () => { t.shared = true; }; }, `A line was typed there but not sent, because ${lost}. ${until}${command}\n${fix} use \`press scout enter\`. `],
-    [(t) => { t.onText = () => { t.turn = 'running'; }; t.onTakeBack = () => { t.shared = true; }; }, `Another turn had begun; mentions follow it. A line typed there was not sent, nor seen to be taken out, because ${lost}.${command}\n${fix} use \`press scout ctrl-u\`. `],
+  const cases: [(t: Tui) => void, ...string[]][] = [
+    [() => {}, works],
+    [(t) => { t.afterEsc = 'ended'; }, works],
+    [(t) => { t.box = 'half typed'; }, `${ended} Its input box holds unsent text, and it takes no mentions until that is sent.`, look, '- `press scout enter`: send the text'],
+    [(t) => { t.onEsc = () => { t.menu = true; }; }, `${ended} It may not take mentions yet, its screen could not be read.`, look,
+      '- `press scout hello enter`: wake it up if it ignores mentions, but only when its screen shows an empty input box and no running turn'],
+    [(t) => { t.onText = () => { t.turn = 'running'; }; }, next, '- `interrupt scout`: stop that one too'],
+    [(t) => { t.onText = () => { t.box += 'x'; }; }, `${ended} It may not take mentions yet.`, look, '- `press scout enter`: wake it up, if its input box holds an “Automatic message”'],
+    [(t) => { t.onEsc = () => { t.shared = true; }; }, `${ended} ${lost}, so it takes no mentions.`, '- fix that in tmux, then `peek scout`: see its screen',
+      '- `press scout hello enter`: wake it up if it ignores mentions, but only when its screen shows an empty input box and no running turn', restart],
+    [(t) => { t.onText = () => { t.shared = true; }; }, `${ended} ${lost}, so it takes no mentions.`, '- fix that in tmux, then `press scout enter`: wake it up', restart],
+    [(t) => { t.onText = () => { t.turn = 'running'; }; t.onTakeBack = () => { t.shared = true; }; }, `${next} ${lost}, and an “Automatic message” may be left in its input box.`,
+      '- fix that in tmux, then `press scout ctrl-u`: clear the box'],
   ];
-  await Promise.all(cases.map(async ([arrange, text]) => {
+  await Promise.all(cases.map(async ([arrange, ...lines]) => {
     const s = await working('codex');
     const t = fakeCodex();
     arrange(t);
     Object.assign(s.tmux, t.tmux, { sessionPanes: async () => ({ panes: [cxPane('%7', CX_HAND, { synchronized: t.shared })], screen: t.screen(true) }) });
     const posted = await s.run('interrupt scout');
-    assertNoteForPeople(posted, s.name, 'Tester|1');
-    assert.equal(timeless(posted), `@_**Tester|1** ℹ️ Automatic status note for people — at <time:T>, the turn of **${s.name}** was interrupted on request (Esc), and it ended. ${text}**${s.name}** has nothing to do or answer here.`);
+    assertNoteForPeople(posted, 'scout', 'Tester|1');
+    assert.equal(posted, `@_**Tester|1** ⏹️ **scout**: ${lines.join('\n')}${FOR_PEOPLE}`);
     assert.equal(t.keys[0], 'Escape');
   }));
   // No turn was running, or it did not end: no line.
@@ -690,22 +713,22 @@ test('codex: interrupt, press and peek use the pane of the hand, whichever is se
   Object.assign(s.tmux, { sessionPanes: async () => ({ panes, screen: s.screen }) });
   s.targets.length = 0;
   s.onKey = () => { s.screen = CODEX_IDLE; };
-  assert.match(await s.run('interrupt scout'), /was interrupted on request \(Esc\)/);
+  assert.match(await s.run('interrupt scout'), /turn stopped\./);
   await s.run('press scout esc');
   await s.run('peek scout here');
   assert.deepEqual([...new Set(s.targets)], ['%7']);
   s.keys.length = s.targets.length = 0;
   s.screen = codexTool(5);
   for (const [none, why] of [
-    [[cxPane('%8', '')], /\(no pane of its tmux session was the one it was started in\), so nothing was sent\./],
-    [[cxPane('%8', ''), cxPane('%9', '')], /\(no pane of its tmux session was the one it was started in\), so nothing was sent\./],
-    [[cxPane('%7', CX_HAND), cxPane('%9', CX_HAND)], /\(2 panes of its tmux session were started as this hand\), so nothing was sent\./],
-    [[cxPane('%7', CX_HAND, { synchronized: true }), cxPane('%8', '')], /\(its window had synchronize-panes switched on\), so nothing was sent\./],
+    [[cxPane('%8', '')], /\(its own pane is gone\), so nothing was stopped\./],
+    [[cxPane('%8', ''), cxPane('%9', '')], /\(its own pane is gone\), so nothing was stopped\./],
+    [[cxPane('%7', CX_HAND), cxPane('%9', CX_HAND)], /\(2 panes were started as this hand\), so nothing was stopped\./],
+    [[cxPane('%7', CX_HAND, { synchronized: true }), cxPane('%8', '')], /\(synchronize-panes is on in its window\), so nothing was stopped\./],
   ] as const) {
     panes = [...none];
     const reply = await s.run('interrupt scout');
     assert.match(reply, why);
-    assertNoteForPeople(reply, s.name, 'Tester|1');
+    assertNoteForPeople(reply, 'scout', 'Tester|1');
     assert.match(await s.run('press scout esc'), /No keys sent to/);
     assert.match(await s.run('peek scout here'), /Cannot show .*'s screen/);
   }
@@ -738,28 +761,28 @@ integrationTest('codex: Esc goes to the pane the launcher started, in a real tmu
   const shows = async (pane: string) => {
     for (let i = 0; i < 100 && !readWorkScreen('codex', await tmux.capturePane(pane)).running; i++) await new Promise((r) => setTimeout(r, 50));
   };
-  const interrupt = async () => { const text = await sayInTopic(actions, cfg, 'interrupt scout'); assertNoteForPeople(text, '[cx-6.2-sol] scout', 'Tester|1'); return text; };
+  const interrupt = async () => { const text = await sayInTopic(actions, cfg, 'interrupt scout'); assertNoteForPeople(text, 'scout', 'Tester|1'); return text; };
   try {
     const command = codexCommand({ ...cfg, codexBin: tui('hand') }, { personaName: 'x', model: 'gpt-6.2-sol', sessionId: '', resume: false, tmuxSession: 'cx-scout',
       bridgeConfig: join(dir, 'b.json'), seedFile: seed, spawnedBy: 'x', streamName: 'cc-hands', topic: 'home' });
     await tmux.newSession('cx-scout', dir, command, { cols: 100, rows: 40 });
     const hand = await raw('display-message', '-p', '-t', '=cx-scout:', '#{pane_id}');
     await shows(hand);
-    assert.match(await interrupt(), /was interrupted on request \(Esc\), and it ended/);
+    assert.match(await interrupt(), /turn stopped\./);
     assert.equal(got('hand'), 1);
     await raw('split-window', '-d', '-t', hand, tui('other'));
     const other = (await raw('list-panes', '-t', hand, '-F', '#{pane_id}')).split('\n').find((id) => id !== hand)!;
     await raw('select-pane', '-t', other);
     await shows(hand);
     await shows(other);
-    assert.match(await interrupt(), /was interrupted on request \(Esc\), and it ended/);
+    assert.match(await interrupt(), /turn stopped\./);
     assert.deepEqual([got('hand'), got('other')], [2, 0]);
     await shows(hand);
     await raw('set-option', '-w', '-t', hand, 'synchronize-panes', 'on');
-    assert.match(await interrupt(), /synchronize-panes switched on\), so nothing was sent/);
+    assert.match(await interrupt(), /synchronize-panes is on.*\), so nothing was stopped/);
     await raw('set-option', '-w', '-t', hand, 'synchronize-panes', 'off');
     await raw('kill-pane', '-t', hand);
-    assert.match(await interrupt(), /\(no pane of its tmux session was the one it was started in\), so nothing was sent/);
+    assert.match(await interrupt(), /\(its own pane is gone\), so nothing was stopped/);
     assert.deepEqual([got('hand'), got('other')], [2, 0]);
   } finally {
     await raw('kill-server').catch(() => undefined);
@@ -795,12 +818,12 @@ process.stdin.on('data', (d) => { fs.appendFileSync('${join(dir, name)}.got', d)
   const send = tmux.sendIfAlone.bind(tmux);
   // `just before` a key: after the last look, so tmux itself has to refuse it.
   const cases: [when: string, at: number, before: boolean, got: string, reply: RegExp][] = [
-    ['never', 9, false, `\x1b${RELEASE_LINE}\r`, /A line saying so was typed/],
-    ['just before Esc', 0, true, '', /synchronize-panes switched on\), so nothing was sent/],
-    ['after Esc', 0, false, '\x1b', /Nothing was typed after that/],
-    ['just before the line', 1, true, '\x1b', /Nothing was typed after that/],
-    ['after the line', 1, false, `\x1b${RELEASE_LINE}`, /A line was typed there but not sent/],
-    ['just before Enter', 2, true, `\x1b${RELEASE_LINE}`, /A line was typed there but not sent/],
+    ['never', 9, false, `\x1b${RELEASE_LINE}\r`, /conversation is kept, mention it to continue/],
+    ['just before Esc', 0, true, '', /synchronize-panes is on.*\), so nothing was stopped/],
+    ['after Esc', 0, false, '\x1b', /out of reach .*`press scout\d hello enter`/s],
+    ['just before the line', 1, true, '\x1b', /out of reach .*`press scout\d hello enter`/s],
+    ['after the line', 1, false, `\x1b${RELEASE_LINE}`, /out of reach .*`press scout\d enter`/s],
+    ['just before Enter', 2, true, `\x1b${RELEASE_LINE}`, /out of reach .*`press scout\d enter`/s],
   ];
   try {
     for (const [i, [when, at, before, keys, reply]] of cases.entries()) {
@@ -891,13 +914,13 @@ test('a check that hangs holds up no command and no other hand, and is not start
     await new Promise((r) => setTimeout(r, 100));
     assert.equal(sizes, 1, 'one check under way, no pile');
     // The queue of commands and dialog sweeps goes on.
-    assert.match(await s.run('interrupt scout'), /Esc was sent to/);
+    assert.match(await s.run('interrupt scout'), /was told to stop/);
     let swept = false;
     await s.actions.enqueue(async () => { swept = true; });
     assert.ok(swept);
     assert.equal(sizes, 1);
     assert.equal(s.posts.length, 1);
-    assert.match(s.posts[0], /\*\*atlas\*\* was in the middle of a turn .*\(open tool call: `execute`\)/);
+    assert.match(s.posts[0], /\*\*atlas\*\* has shown no progress for .* while running `execute`\..*`peek atlas`: see its latest output/s);
     // It comes back: the hand is looked at again.
     open();
     await new Promise((r) => setTimeout(r, 50));

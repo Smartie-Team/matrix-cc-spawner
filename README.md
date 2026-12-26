@@ -236,7 +236,7 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
   `-` or `--` works too, e.g. `press scout /codex:review space --base space main enter`.
   Sends are sequential, not atomic; on failure the reply lists the completed keys and recovery options.
 - **No progress in a turn**: a hand in the middle of a turn that shows no progress for `stallNoticeMs`
-  (default `300000`, 5 min; `0` = off) gets one notice in its home topic, with the open tool call when it is
+  (default `300000`, 5 min; `0` = off) gets one notice in its home topic, with the tool it is running when that is
   known. Nothing is cancelled and no key is sent: it may be stuck, or running something long. See
   [Hands that show no progress](#hands-that-show-no-progress).
 - **A turn ended by a model error** (usage limit, refusal, overload, login …): one notice in the hand's home
@@ -246,7 +246,7 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
   permission prompt open, it sends nothing and says so.
 - **Reaping**: a hand that for 24 h (`inactivityMs`) had no public Zulip activity (checked against
   Zulip before acting) and did no work in its session is stopped; its identity and conversation
-  are kept. `keep <hand>` exempts a hand until `keep <hand> off`, also across restarts, `rename`,
+  are kept. The notice gives the time without work, or `inactivityMs` if the hand worked on for more than 5 min after its last post. `keep <hand>` exempts a hand until `keep <hand> off`, also across restarts, `rename`,
   `stop` and revival; `list` marks it.
   - Work is read from the session's log and those of its subagents and workflows. Claude: a message to the
     hand (from people, a monitor, a scheduled wake-up …), a tool call or its result, by the times in the
@@ -313,10 +313,10 @@ again; if that takes more than 3 s, there is no notice in that pass. A command t
 progress even if it will never finish. A log is read once from at most 4 MiB before its end, then only where
 it grew.
 
-The hand reads its home topic too, so the notice and the replies of `interrupt` are status notes for people:
-what was observed and when, about the hand in the third person, with no mention but the silent one of the
-caller that starts every command reply. The wording is all that
-marks them: the bridge filters by stream, not by sender.
+The hand reads its home topic too, so the notice and the replies of `interrupt` are notes for people: about the hand
+in the third person, with no mention but the silent one of the caller that starts every command reply, and with
+"*For people. scout doesn't need to reply.*" at the end. The wording is all that marks them: the bridge filters by
+stream, not by sender.
 
 `interrupt` sends Esc to a Claude or Codex hand's own pane if that screen shows a running turn and no
 dialog, then watches it for up to 3 s. The screen is read right before the key, not atomically with it.
@@ -340,19 +340,21 @@ Commands Codex had started go on (`/stop` is not sent: it would end every backgr
 
 ## Turns that end on an error
 
-When a model error ends a turn of a Claude or Codex hand, its home topic gets one line, e.g.
-``⚠️ **[cx-6.2-sol] scout** (codex) turn ended on an error: `cyber_policy: This request has been flagged for possible cybersecurity risk.`. The same request is likely to be refused again — mention it with a different one to continue.``
+When a model error ends a turn of a Claude or Codex hand, its home topic gets a notice, e.g.
+``⚠️ **scout** stopped on a model error: `This request has been flagged for possible cybersecurity risk`. The same request will likely be refused again, mention it with a different one.``
 It is found with the same look at the log as above, so within `watchIntervalMs`, and is posted with `stallNoticeMs` `0` too.
 
 | engine | a turn ended on an error when | seen in |
 | --- | --- | --- |
-| Codex | the rollout's `task_complete` carries an `error`; its `codex_error_info` leads the reason, unless it is `other` | 0.177.3 |
+| Codex | the rollout's `task_complete` carries an `error` | 0.177.3 |
 | Claude | the transcript has an assistant line with `isApiErrorMessage` and the turn does not go on after it | 2.1.355 |
 
-- The reason is the error's code from the log (Codex: `codex_error_info`; Claude: `error`), then the provider's (or the CLI's) own text
+- The reason is the provider's (or the CLI's) own text
   **up to the first thing that is not a plain word**; `…` marks the cut. Plain are English words of ASCII letters, `/login`, numbers of
   up to 7 digits (`429`, `4:55pm`, `5-hour`) and field paths like `messages.1.content.0`, with ordinary punctuation. Only the first line
-  is used, at most 200 characters of it.
+  is used, at most 200 characters of it. Text that was cut ends with its last whole sentence
+  and `…` (without it for a limit whose reset time the notice gives); if it has none, or no text is left, the
+  error's code from the log (Codex: `codex_error_info`, unless it is `other`; Claude: `error`) leads the reason.
   - Guaranteed: the text ends before the first quotation (any opening quotation mark or backtick), `=`, `@`, URL, e-mail or IP address,
     host name with dots, file path or markup, and before the first word that mixes letters and digits in any way but those above.
     It also ends right after the first word that contains `key`, `token`, `secret`, `pass`, `pwd`, `credential`, `cookie`,
@@ -362,14 +364,14 @@ It is found with the same look at the log as above, so within `watchIntervalMs`,
 - A notice posted more than a minute after the error (the spawner or Zulip was down) says when the turn ended, in each reader's time zone.
 - What to do next depends on structured fields only. A **limit** is named with its reset time where the log has one
   (Claude: `quotaLimits.resetsAt`; Codex: the used-up window in `rate_limits`), and it says so when Claude Code is set to
-  go on by itself then. A **refusal** (Codex `invalid_prompt` and codes ending in `_policy` or `_policy_violation`, Claude `stop_reason` `refusal`)
+  go on by itself then, when the limit has reset since, or when no reset time is known. A **refusal** (Codex `invalid_prompt` and codes ending in `_policy` or `_policy_violation`, Claude `stop_reason` `refusal`)
   says that a repeat will likely be refused too. For anything else: mention the hand to continue. A mention reaches a
   Codex hand after an error; only Esc holds its queue back.
 - A **menu** the CLI left on the screen (Codex: `Chat paused as a precaution`; Claude: what to do about a long usage limit)
-  is named with its options, cut in the same way, and the `press` command that picks one.
+  is named with its options, cut in the same way, each with the `press` command that picks it.
 - There is one notice per failed turn. The time of the last one is kept in the registry, so a restart, a rename or a revival does
   not repeat it; what failed before the spawner first looked at a hand is not told of. Of what failed while the spawner was
-  down, only the hand's last turn is. A notice that could not be posted is tried again at the next look.
+  down, only the hand's last turn is. If another turn has begun by then, the notice says so and that it is for people. A notice that could not be posted is tried again at the next look.
 - Requests that were retried with success, interrupted turns and stopped hands get none. The notice mentions nobody and wakes no hand.
 
 ## Models and effort

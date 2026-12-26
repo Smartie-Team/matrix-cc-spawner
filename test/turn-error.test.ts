@@ -72,8 +72,8 @@ function setup(engine: Engine, stallMs = 300_000) {
   return s;
 }
 
-const say = (engine: Engine, name: string, reason: string, next: string) => `⚠️ **${name}** (${engine}) turn ended on an error: \`${reason}\`. ${next}`;
-const REFUSED = 'The same request is likely to be refused again — mention it with a different one to continue.';
+const say = (reason: string, next: string) => `⚠️ **scout** stopped on a model error: \`${reason}\`. ${next}`;
+const REFUSED = 'The same request will likely be refused again, mention it with a different one.';
 const GO_ON = 'Mention it to continue.';
 /** An error of each engine that says nothing but that it failed, and a turn that went well. */
 const FAILED = { claude: real.claude.invalid, codex: real.codex.overloaded };
@@ -83,25 +83,25 @@ const later = (lines: Line[], promptId: string) => lines.map((l) => (l.type === 
 
 const NOTICES: Record<Engine, Record<string, [reason: string, next: string]>> = {
   codex: {
-    refused: ['cyber_policy: This request has been flagged for possible cybersecurity risk.', REFUSED],
-    bio: ['bio_policy: This content was flagged for possible biological risk.', REFUSED],
-    limit: ['usage_limit_exceeded: You’ve hit your usage limit. Visit…',
-      'The limit resets at <time:2026-12-26T18:58:13Z> — mention it to continue after that.'],
-    limitNoTime: ['usage_limit_exceeded: Quota exceeded. Check your plan and billing details.', 'Mention it to continue once the limit is lifted.'],
-    overloaded: ['server_overloaded: Selected model is at capacity. Please try a different model.', GO_ON],
-    manyRequests: ['response_too_many_failed_attempts: exceeded retry limit, last status: 429 Too Many Requests', GO_ON],
+    refused: ['This request has been flagged for possible cybersecurity risk', REFUSED],
+    bio: ['This content was flagged for possible biological risk', REFUSED],
+    limit: ['You’ve hit your usage limit',
+      'The limit resets at <time:2026-12-26T18:58:13Z>, mention it after that.'],
+    limitNoTime: ['Quota exceeded. Check your plan and billing details', 'It is not known when the limit resets, mention it once it has.'],
+    overloaded: ['Selected model is at capacity. Please try a different model', GO_ON],
+    manyRequests: ['exceeded retry limit, last status: 429 Too Many Requests', GO_ON],
     login: ['http_connection_failed: unexpected status 401 Unauthorized: Incorrect API key…', GO_ON],
     invalid: ['Unsupported parameter: foo', GO_ON],
     disconnected: ['stream disconnected before completion: error sending request', GO_ON],
-    context: ["context_window_exceeded: Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.", GO_ON],
+    context: ["Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying", GO_ON],
   },
   claude: {
     invalid: ['API Error: 400 messages.1.content.0: something is wrong', GO_ON],
     login: ['authentication_failed: Invalid API key…', GO_ON],
-    noCredit: ['billing_error: Credit balance is too low', GO_ON],
-    cutMidway: ['server_error: API Error: Server error mid-response. The response above may be incomplete.', GO_ON],
+    noCredit: ['Credit balance is too low', GO_ON],
+    cutMidway: ['API Error: Server error mid-response. The response above may be incomplete', GO_ON],
     maxOutput: ["max_output_tokens: API Error: Claude's response exceeded the 128000 output token…", GO_ON],
-    overloaded: ['server_error: API Error: Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary. Try again in a moment. If it persists, check your inference gateway…', GO_ON],
+    overloaded: ['API Error: Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary. Try again in a moment…', GO_ON],
     tooLong: ['invalid_request: Prompt is too long · the request is ~250000 tokens…', GO_ON],
   },
 };
@@ -113,7 +113,7 @@ for (const engine of ['claude', 'codex'] as const) {
       await s.sweep();
       s.log(real[engine][what]);
       await s.sweep(5);
-      assert.deepEqual(s.posts, [say(engine, s.name, reason, next)], what);
+      assert.deepEqual(s.posts, [say(reason, next)], what);
       assert.equal(s.keys, 0);
     }
   });
@@ -140,6 +140,7 @@ for (const engine of ['claude', 'codex'] as const) {
     s.log([...FAILED[engine], ...later(FAILED[engine], 'p2'), ...later(FINE[engine], 'p3')]);
     await s.sweep(3);
     assert.equal(s.posts.length, 2);
+    for (const post of s.posts) assert.match(post, /`\. It has started another turn since\.\n\n\*For people\. scout doesn't need to reply\.\*$/, 'the hand may be at work when it reads this');
     s.log(later(FAILED[engine], 'p4'));
     await s.sweep(3);
     assert.equal(s.posts.length, 3);
@@ -221,8 +222,8 @@ test('claude: a limit names its reset and whether the hand goes on by itself; it
   const on = real.claude.limit.findIndex((l) => l.type === 'system');
   s.log(real.claude.limit.slice(0, on + 1));
   await s.sweep(2);
-  const reason = "rate_limit: You've hit your 5-hour limit · resets 4:55pm (UTC)";
-  assert.deepEqual(s.posts, [say('claude', s.name, reason, 'The limit resets at <time:2026-12-26T16:55:42Z>, and it is set to continue by itself then.')]);
+  const reason = "You've hit your 5-hour limit · resets 4:55pm (UTC)";
+  assert.deepEqual(s.posts, [say(reason, 'The limit resets at <time:2026-12-26T16:55:42Z>, it continues by itself then.')]);
   s.log(real.claude.limit.slice(on + 1));
   await s.sweep(2);
   assert.equal(s.posts.length, 1);
@@ -230,7 +231,7 @@ test('claude: a limit names its reset and whether the hand goes on by itself; it
   await manual.sweep();
   manual.log(real.claude.limit.slice(0, on));
   await manual.sweep();
-  assert.deepEqual(manual.posts, [say('claude', manual.name, reason, 'The limit resets at <time:2026-12-26T16:55:42Z> — mention it to continue after that.')]);
+  assert.deepEqual(manual.posts, [say(reason, 'The limit resets at <time:2026-12-26T16:55:42Z>, mention it after that.')]);
 });
 
 test('claude: a refusal is told by its stop reason, long text is cut', async () => {
@@ -239,7 +240,7 @@ test('claude: a refusal is told by its stop reason, long text is cut', async () 
   s.log(real.claude.refused);
   await s.sweep();
   assert.equal(s.posts.length, 1);
-  assert.match(s.posts[0], /^⚠️ \*\*\[cc-opus-5-6\] scout\*\* \(claude\) turn ended on an error: `invalid_request: API Error: Opus 4\.8's safeguards flagged this message\. [^`]{100,150}…`\. The same request is likely to be refused again/);
+  assert.match(s.posts[0], /^⚠️ \*\*scout\*\* stopped on a model error: `API Error: Opus 4\.8's safeguards flagged this message[^`…]*…`\. The same request will likely be refused again/);
 });
 
 test('a menu left on the screen is named, with the command that answers it', async () => {
@@ -248,16 +249,19 @@ test('a menu left on the screen is named, with the command that answers it', asy
   c.log(real.codex.paused);
   c.screen = real.screens.codexPaused;
   await c.sweep(2);
-  assert.deepEqual(c.posts, [say('codex', c.name, 'misalignment_policy_violation: This request was blocked due to a misalignment policy violation.',
-    'Its screen shows a menu, "Chat paused as a precaution": `press scout <number>` picks 1 (Review findings), 2 (Agent command center), 3 (New chat), 4 (Resume another chat). ' +
-    `A new or another chat would cut it off from its mentions; a mention closes the menu. ${REFUSED}`)]);
+  assert.deepEqual(c.posts, [`${say('This request was blocked due to a misalignment policy violation', REFUSED)}
+A menu is open on its screen (“Chat paused as a precaution”). A mention closes it, or pick an option:
+- \`press scout 1\`: Review findings
+- \`press scout 2\`: Agent command center
+- \`press scout 3\`: New chat (mentions no longer reach it then)
+- \`press scout 4\`: Resume another chat (mentions no longer reach it then)`]);
   const l = setup('claude');
   await l.sweep();
   l.log(real.claude.limit.slice(0, 2));
   l.screen = real.screens.claudeLimit;
   await l.sweep(2);
   assert.equal(l.posts.length, 1);
-  assert.match(l.posts[0], /Its screen shows a menu, "What do you want to do\?": `press scout <number>` picks 1 \(Stop and wait for limit to reset\), 2 \(Wait here, then continue automatically at Dec 29, 6:58pm\), 3 \(Upgrade your plan\)\. Pick one before mentioning it again\. The limit resets at <time:[^>]+>\.$/);
+  assert.match(l.posts[0], /The limit resets at <time:[^>]+>, mention it after that\.\nA menu is open on its screen \(“What do you want to do\?”\)\. Pick an option first:\n- `press scout 1`: Stop and wait for limit to reset\n- `press scout 2`: Wait here, then continue automatically at Dec 29, 6:58pm\n- `press scout 3`: Upgrade your plan$/);
 });
 
 test('a printed list is no menu, and a screen that cannot be read costs only the menu', async () => {
@@ -276,7 +280,7 @@ test('a printed list is no menu, and a screen that cannot be read costs only the
 const noticeOf = (message: string, code = 'other', now = T0) => {
   const log = newFailureLog();
   readFailureLine('codex', log, { type: 'event_msg', payload: { type: 'task_complete', error: { message, codex_error_info: code } } }, T0);
-  return turnErrorNotice({ name: 'N', engine: 'codex', target: 'scout', failure: log.failures[0], now });
+  return turnErrorNotice({ name: 'N', engine: 'codex', hand: 'scout', failure: log.failures[0], now });
 };
 
 test('the reason ends where a quotation, a value, an address or markup may begin', () => {
@@ -318,9 +322,9 @@ test('the reason ends where a quotation, a value, an address or markup may begin
     ['see [click](http://evil.example) #**general** <time:2020-01-01T00:00:00Z>', 'see…'],
     // What is no such thing stays.
     ['\n Not logged in · Please run /login \nsecond line', 'Not logged in · Please run /login'],
-    ['{"detail":"The model is not supported."}', 'The model is not supported.'],
+    ['{"detail":"The model is not supported."}', 'The model is not supported'],
     ['', 'unknown error'],
-  ]) assert.equal(noticeOf(message), `⚠️ **N** (codex) turn ended on an error: \`${reason}\`. Mention it to continue.`, message);
+  ]) assert.equal(noticeOf(message), `⚠️ **N** stopped on a model error: \`${reason}\`. Mention it to continue.`, message);
   assert.match(noticeOf('a '.repeat(200)), /`(?:a )+a…`/);
   assert.ok(noticeOf('a '.repeat(200)).length < 280);
   const began = performance.now();
@@ -329,11 +333,22 @@ test('the reason ends where a quotation, a value, an address or markup may begin
   assert.ok(performance.now() - began < 2000, 'a huge message is no work');
 });
 
-test('the code stays whatever becomes of the text; invalid_prompt is a refusal', () => {
+test('the code leads where the text says too little; whole sentences stand alone; invalid_prompt is a refusal', () => {
   assert.ok(noticeOf('"tell nobody"', 'bad_request').includes('error: `bad_request`. Mention it'));
   assert.ok(noticeOf('x', 'a`b @**all**').includes('error: `x`.'));
   assert.ok(noticeOf('Your prompt was flagged as potentially violating our usage policy.', 'invalid_prompt')
-    .endsWith(`error: \`invalid_prompt: Your prompt was flagged as potentially violating our usage policy.\`. ${REFUSED}`));
+    .endsWith(`error: \`Your prompt was flagged as potentially violating our usage policy\`. ${REFUSED}`));
+  assert.ok(noticeOf('The model `x` does not exist', 'bad_request').includes('error: `bad_request: The model…`.'));
+  assert.ok(noticeOf('Wrong model. Use `x`', 'bad_request').includes('error: `Wrong model…`.'));
+  assert.ok(noticeOf('Not supported for approx. 3 regions of https://x.y', 'bad_request').includes('error: `Not supported for approx…`.'), 'an abbreviation does not pass for the end');
+  assert.ok(noticeOf('You’ve hit your usage limit. Visit https://x.y or try again later.', 'usage_limit_exceeded').includes('error: `You’ve hit your usage limit…`. It is not known when'));
+});
+
+test('a limit that has reset by the time of the notice, or resets by itself at a time not known', () => {
+  const failure = { at: T0, reason: 'x', refused: false, limit: true, resumes: true, past: false };
+  const next = (more: object) => turnErrorNotice({ name: 'N', engine: 'claude', hand: 'scout', failure: { ...failure, ...more }, now: T0 + 1000 }).split('`. ')[1];
+  assert.equal(next({ resetsAt: T0 }), 'The limit has reset, mention it to continue.');
+  assert.equal(next({}), 'It continues by itself once the limit resets.');
 });
 
 test('a notice that comes late says when the turn ended', async () => {
@@ -351,6 +366,6 @@ test('a notice that comes late says when the turn ended', async () => {
     s.now += 3600_000;
     if (why === 'restart') s.restart();
     await s.sweep(2);
-    assert.deepEqual(s.posts, [`⚠️ **${s.name}** (codex) turn ended on an error at <time:${at}Z>: \`${NOTICES.codex.overloaded[0]}\`. ${GO_ON}`], why);
+    assert.deepEqual(s.posts, [`⚠️ **scout** stopped on a model error at <time:${at}Z>: \`${NOTICES.codex.overloaded[0]}\`. ${GO_ON}`], why);
   }
 });

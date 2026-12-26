@@ -156,7 +156,7 @@ test('idle: a long Claude log is read from its end, as far back as it takes', as
     write(s.log, 0, jsonl(log));
     await s.reaper.sweep();
     assert.equal(s.entry.status === 'alive', stays);
-    if (!stays) assert.deepEqual(reads, [256 * 1024], 'an idle hand costs one short read');
+    if (!stays) assert.deepEqual(reads, [256 * 1024, 256 * 1024], 'an idle hand costs one short read, and one more for its notice');
   }
 });
 
@@ -312,7 +312,7 @@ test('idle: a revived hand counts from its revival, not from its last post', asy
   const old = setup({ spawnedAt: ago(30 * HOUR), lastActivity: ago(30 * HOUR) }, async () => before);
   await old.reaper.sweep();
   assert.equal(old.entry.status, 'reaped');
-  assert.match(old.events.at(-1)!, /~30h/);
+  assert.match(old.events.at(-1)!, /^💤 \*\*scout\*\* closed after 30 hours without work\./);
 });
 
 test('idle: a post that arrives during the lookup keeps the hand', async () => {
@@ -335,7 +335,19 @@ test('idle: the notice follows a confirmed kill, so a failing one is not announc
   await s.reaper.sweep();
   assert.equal(s.events.length, 2);
   assert.equal(s.events[0], 'killed');
-  assert.match(s.events[1], /^Reaping .*revives it\.$/);
+  assert.equal(s.events[1], '💤 **scout** closed after 2 days without work. Its conversation and files are kept.\n- `spawn claude-opus-5-5 name=scout`: bring it back');
+});
+
+for (const engine of ['claude', 'codex'] as const) test(`idle: the notice for a ${engine} hand counts from its last post, also when the turn that made it ended just after; not when it worked on`, async () => {
+  const DAYS = 11 * 24;
+  for (const [minutes, told] of [[0.1, '11 days'], [4, '11 days'], [7, '24 hours'], [60 * 24, '24 hours']] as const) {
+    const s = setup({ engine, spawnedAt: ago(20 * 24 * HOUR), lastActivity: ago(DAYS * HOUR) });
+    const end = DAYS - minutes / 60;
+    // Codex: the time of the file; Claude: the times in it, with the post as a tool call.
+    write(s.log, engine === 'codex' ? end : 0, jsonl([at(DAYS + 0.001, call('t1', 'send_message')), at(end, result('t1')), at(end, words)]));
+    await s.reaper.sweep();
+    assert.match(s.events[1], new RegExp(`closed after ${told} without work\\.`), `${minutes} min after the post`);
+  }
 });
 
 integrationTest('real tmux and a Zulip stand-in: only the idle, unmarked hand is closed', async () => {

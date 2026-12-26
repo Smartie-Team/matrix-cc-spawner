@@ -41,7 +41,8 @@ import { releaseCodexQueue, type Released } from './codex-release.js';
 import type { AgentHost } from './host.js';
 import type { ClaudeLauncher } from './launcher.js';
 import type { Notifier } from './notifier.js';
-import { readWorkScreen, statusNote } from './progress.js';
+import { peekLine, shortName, statusNote } from './notices.js';
+import { readWorkScreen } from './progress.js';
 import type { Provisioner } from './provision.js';
 import { LiveModelSwitcher } from './model-switch.js';
 import { DialogChangedError, injectAnswer, parseAnswerSpec, parseDialogPane, PartialAnswerError, sameDialog, type PaneDialog } from './question.js';
@@ -1153,21 +1154,28 @@ Nothing changed. Confirm within 5 minutes with \`delete ${registry.commandTarget
     const entry = this.d.registry.findAlive(target);
     if (!entry) return `No running hand matches \`${target}\` — try \`list\`.`;
     if (!this.canControl(inv, entry)) return this.ownerRefusal(entry);
-    const name = entry.personaName;
+    const name = shortName(entry);
     const hand = this.d.registry.commandTarget(entry);
-    const note = (observed: string, forPeople?: string) => statusNote(name, Date.now(), observed, forPeople);
-    const kept = 'Its session was kept; a new mention continues it.';
-    const look = `People can look with \`peek ${hand}\`.`;
+    const note = (text: string, ...actions: string[]) => statusNote(name, [text, ...actions].join('\n'));
+    const look = peekLine(entry, hand);
+    const again = `- \`interrupt ${hand}\`: try again`;
+    const stopped = `⏹️ **${name}**: turn stopped.`;
+    const goOn = 'The conversation is kept, mention it to continue.';
     if (entry.engine === 'agy') {
       const { outcome, graceMs } = await this.d.agy?.interrupt(entry.tmuxSession) ?? { outcome: 'no-turn' as const, graceMs: 0 };
-      if (outcome === 'no-turn') return note(`**${name}** had no turn running, so nothing was cancelled.`);
-      if (outcome === 'ended') return note(`the turn of **${name}** was cancelled on request, and it ended. ${kept}`);
-      return note(`${outcome === 'asked' ? `agy was asked to cancel the turn of **${name}**` : `a cancel of the turn of **${name}** was already under way`}, and the turn had not ended yet. ` +
-        `If agy does not end it within ${Math.round(graceMs / 1000)} s of the request, the spawner will try to stop its process; a second notice says whether that worked and how to bring **${name}** back.`, look);
+      if (outcome === 'no-turn') return note(`ℹ️ **${name}** has no turn running, so nothing was stopped.`);
+      if (outcome === 'ended') return note(`${stopped} ${goOn}`);
+      return note(`⏳ **${name}** was ${outcome === 'asked' ? '' : 'already '}asked to stop, but its turn has not ended yet. ` +
+        `If it does not end within ${Math.round(graceMs / 1000)} s of the request, the spawner tries to stop its process, and a note in its home topic says how to bring it back.`, look);
     }
 
     const engine = (entry.engine ?? inferEngine(entry.model)) === 'codex' ? 'codex' : 'claude';
-    const unproven = (err: HandPaneError) => note(`the terminal pane of **${name}** could not be told for certain${err.seen ? ` (${err.seen})` : ''}, so nothing was sent.`);
+    /** What helps when keys cannot be sent to the hand's terminal. */
+    const reach = (command: string, what: string, ...then: string[]) => [`- fix that in tmux, then \`${command}\`: ${what}`, ...then,
+      // `spawn` moves a hand to the topic it is asked in, and a DM has none.
+      `- or \`stop ${hand}\`, then in its home topic \`${reviveCommand(entry.model, entry.engine, hand)}\`: restart it, the conversation is kept`];
+    const unproven = (err: HandPaneError) => note(`⚠️ The terminal of **${name}** is out of reach${err.brief ? ` (${err.brief})` : ''}, so nothing was stopped.`,
+      ...(err.brief ? reach(`interrupt ${hand}`, 'try again') : [again]));
     let own: string;
     let text: string;
     try {
@@ -1176,63 +1184,60 @@ Nothing changed. Confirm within 5 minutes with \`delete ${registry.commandTarget
     } catch (err) {
       if (err instanceof HandPaneError) return unproven(err);
       log(`interrupt ${hand}: its screen could not be read: ${(err as Error).stack ?? err}`);
-      return note(`the screen of **${name}** could not be read, so nothing was sent.`);
+      return note(`⚠️ The screen of **${name}** could not be read, so nothing was stopped.`, again);
     }
     const terminal = this.d.watcher.ownTerminal(entry, own);
+    // After an Esc that nobody followed up, Codex takes no mentions. Nothing is
+    // known of its input box here: `press` would send a draft along, or pick
+    // from a menu, so this comes after a look.
+    const wake = `- \`press ${hand} hello enter\`: wake it up if it ignores mentions, but only when its screen shows an empty input box and no running turn`;
+    const codexWake = engine === 'codex' ? [wake] : [];
     // Esc goes to this screen, so this screen decides: it interrupts a turn,
     // but it would reject an open dialog.
     const dialog = engine === 'claude' && parseDialogPane(text).kind !== 'none';
     const { running } = readWorkScreen(engine, text);
     if (dialog || (!running && entry.pendingQuestion)) {
-      return note(`**${name}** had a question or permission prompt open, which an interrupt would have rejected, so nothing was sent.`,
-        `People can answer it with \`answer ${hand} <choice>\` or dismiss it with \`answer ${hand} esc\`.`);
+      return note(`ℹ️ **${name}** is waiting for an answer, so nothing was stopped.`,
+        `- \`show ${hand}\`: post the question again`, `- \`answer ${hand} <choice>\`: answer it`, `- \`answer ${hand} esc\`: dismiss it`);
     }
     if (!running) {
-      return note(`the screen of **${name}** showed no running turn, so nothing was sent.`,
-        `People who see one in \`peek ${hand}\` can send the key with \`press ${hand} esc\`.`);
+      return note(`ℹ️ **${name}** shows no running turn, so nothing was stopped.`, look, `- \`press ${hand} esc\`: stop it anyway, if its screen shows a turn`, ...codexWake);
     }
     try {
       await terminal.send('Escape');
     } catch (err) {
       if (err instanceof HandPaneError) return unproven(err);
       log(`interrupt ${hand}: ${(err as Error).stack ?? err}`);
-      return note(`tmux did not confirm that Esc reached the terminal of **${name}**, so its turn may still have been running.`, look);
+      return note(`⚠️ **${name}** may still be working, it is not certain that the stop reached it.`, look, again, ...codexWake);
     }
     for (let waited = 0; waited < INTERRUPT_WAIT_MS; waited += INTERRUPT_POLL_MS) {
       await new Promise((r) => setTimeout(r, INTERRUPT_POLL_MS));
       const now = await this.d.tmux.capturePane(own).catch(() => undefined);
       if (now === undefined || readWorkScreen(engine, now).running) continue;
-      const ended = `the turn of **${name}** was interrupted on request (Esc), and it ended.`;
-      if (engine === 'claude') return note(`${ended} ${kept}`);
+      if (engine === 'claude') return note(`${stopped} ${goOn}`);
       const released = await releaseCodexQueue(terminal).catch((err): Released => {
         log(`interrupt ${hand}: its screen could not be read after Esc: ${(err as Error).stack ?? err}`);
         return 'unread';
       });
-      const [what, forPeople] = this.codexAfterEsc(released, hand);
-      return note(`${ended} ${what} A command the hand had started may still be running.`, forPeople);
+      // Codex takes up no mention after Esc until a turn is started in its
+      // terminal (codex-release.ts): what came of that decides what to do.
+      const ended = `${stopped} A command it started may still be running.`;
+      const next = `${stopped} It has already started the next one, a mention comes after that. A command from before may still be running.`;
+      const lost = 'Its terminal is out of reach (its pane is gone, or synchronize-panes is on)';
+      switch (released) {
+        case 'sent':
+        case 'not-held': return note(`${ended} ${goOn}`);
+        case 'new-turn': return note(next, `- \`interrupt ${hand}\`: stop that one too`);
+        case 'draft': return note(`${ended} Its input box holds unsent text, and it takes no mentions until that is sent.`, look, `- \`press ${hand} enter\`: send the text`);
+        case 'unread': return note(`${ended} It may not take mentions yet, its screen could not be read.`, look, wake);
+        case 'unsure': return note(`${ended} It may not take mentions yet.`, look, `- \`press ${hand} enter\`: wake it up, if its input box holds an “Automatic message”`);
+        case 'unproven': return note(`${ended} ${lost}, so it takes no mentions.`, ...reach(`peek ${hand}`, 'see its screen', wake));
+        case 'typed': return note(`${ended} ${lost}, so it takes no mentions.`, ...reach(`press ${hand} enter`, 'wake it up'));
+        case 'typed-new-turn': return note(`${next} ${lost}, and an “Automatic message” may be left in its input box.`, `- fix that in tmux, then \`press ${hand} ctrl-u\`: clear the box`);
+      }
     }
-    return note(`Esc was sent to **${name}** on request, and its screen still showed a running turn. The turn may have needed longer to end, or a message that was waiting may have started the next one.` +
-      (engine === 'codex' ? ' If the turn ended later, Codex holds back mentions until a line is sent in its terminal.' : ''), look);
-  }
-
-  /** Codex takes up no mention after Esc until a turn is started in its
-   *  terminal (codex-release.ts): what came of that, and what people can do. */
-  private codexAfterEsc(released: Released, hand: string): [observed: string, forPeople?: string] {
-    const held = 'Codex holds back mentions until a line is sent in its terminal.';
-    const look = `People can look with \`peek ${hand}\``;
-    const lost = 'its pane could no longer be proven (gone, or synchronize-panes on)';
-    const fix = 'People can put that right in tmux and then';
-    switch (released) {
-      case 'sent': return ['A line saying so was typed in its terminal, since Codex holds back mentions after Esc until a line is sent there. Its session was kept; mentions that were waiting and new ones continue it.'];
-      case 'not-held': return ['Its session was kept; a new mention continues it.'];
-      case 'new-turn': return ['Another turn had begun by then; mentions follow after that one.'];
-      case 'draft': return [`Its input box held text that was not sent, so nothing was typed, and ${held}`, `${look} and send that text with \`press ${hand} enter\`.`];
-      case 'unread': return [`Its screen could not be read for certain after that, so nothing was typed. After Esc, ${held}`, `${look}.`];
-      case 'unsure': return [`A line was typed in its terminal so that it takes up mentions again, but it was not seen to be sent. Until then ${held}`, `${look} and send the line with \`press ${hand} enter\`.`];
-      case 'unproven': return [`Nothing was typed after that, because ${lost}. After Esc, ${held}`, `${fix} send a line there.`];
-      case 'typed': return [`A line was typed there but not sent, because ${lost}. ${held}`, `${fix} use \`press ${hand} enter\`.`];
-      case 'typed-new-turn': return [`Another turn had begun; mentions follow it. A line typed there was not sent, nor seen to be taken out, because ${lost}.`, `${fix} use \`press ${hand} ctrl-u\`.`];
-    }
+    return note(`⏳ **${name}** was told to stop, but its screen still shows a running turn. It may need a moment, or a waiting message has started the next turn.`,
+      look, again, ...codexWake);
   }
 
   private async rescan(): Promise<string> {

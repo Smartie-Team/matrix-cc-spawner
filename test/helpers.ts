@@ -141,12 +141,12 @@ export function assertNoteForPeople(posted: string, name: string, caller?: strin
   const silent = caller ? `@_**${caller}** ` : '';
   assert.ok(posted.startsWith(silent), posted);
   const text = posted.slice(silent.length);
-  assert.match(text, /^ℹ️ Automatic status note for people — at <time:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ>, /, 'says what it is, and when');
-  assert.ok(text.endsWith(`**${name}** has nothing to do or answer here.`), text);
+  assert.ok(text.endsWith(`\n\n*For people. ${name} doesn't need to reply.*`), text);
   assert.doesNotMatch(text, /@/, 'wakes nobody');
   assert.doesNotMatch(text, /\b(you|your|yours|please)\b/i, 'speaks to no hand');
-  assert.doesNotMatch(text, /\b(is|are) (stuck|running|working|making)\b/i, 'reports what was observed, not what is');
-  // Commands are only ever offered to people.
-  for (const sentence of text.split(/(?<=\.)\s/)) if (/`(peek|interrupt|answer|press)/.test(sentence)) assert.match(sentence, /^People (can|who)/, sentence);
+  const [what, ...actions] = text.slice(0, text.lastIndexOf('\n\n')).split('\n');
+  assert.match(what, /^\p{Emoji}\S* [^`]*\*\*/u, 'first what happened, and to whom');
+  assert.ok(what.includes(`**${name}**`), what);
+  for (const line of actions) assert.match(line, /^- .*`[^`]+`: \S/, 'then one action per line');
   assert.ok(text.length < 520, `${text.length} characters`);
 }

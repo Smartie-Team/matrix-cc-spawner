@@ -70,7 +70,7 @@ test('reaper: a gone session is marked died with a notice', async () => {
   s.t.sessions.clear();
   await s.reaper.sweep();
   assert.equal(s.registry.all()[0].endReason, 'died');
-  assert.match(s.posts.out[0], /exited on its own/);
+  assert.equal(s.posts.out[0], '⚠️ **scout** exited on its own. Its conversation and files are kept.\n- `spawn claude-opus-5-5 name=scout`: bring it back');
 });
 
 test('reaper: tmux/sudo trouble is not death', async () => {
@@ -92,7 +92,7 @@ test('reaper: idle everywhere ⇒ reaped, identity kept', async () => {
   await s.reaper.sweep();
   assert.equal(s.registry.all()[0].endReason, 'reaped-idle');
   assert.equal(s.t.sessions.size, 0);
-  assert.match(s.posts.out[0], /Reaping .* revives it/);
+  assert.match(s.posts.out[0], /closed after 2 hours without work.*bring it back$/s);
 });
 
 test('reaper: a hand silent since spawn gets one warning', async () => {
@@ -100,7 +100,7 @@ test('reaper: a hand silent since spawn gets one warning', async () => {
   await s.reaper.sweep();
   await s.reaper.sweep();
   assert.equal(s.posts.out.length, 1);
-  assert.match(s.posts.out[0], /has not posted anything/);
+  assert.equal(s.posts.out[0], '⚠️ **scout** has not posted anything in the 11 min since it started. It may not be connected to Zulip.\n- `peek scout`: see its screen\n\n*For people. scout doesn\'t need to reply.*');
 });
 
 test('reaper: reconcile closes out interrupted spawns and dead sessions', async () => {
@@ -173,16 +173,16 @@ test('reaper: died, idle and silence hints use a unique command target for legac
   };
 
   const died = await run({}, s => s.t.sessions.delete(opus.tmuxSession));
-  assert.match(died.post, /`spawn claude-opus-5-5 name=cc-opus-5-5-scout` revives/);
+  assert.match(died.post, /`spawn claude-opus-5-5 name=cc-opus-5-5-scout`: bring it back$/);
   assert.equal(died.s.registry.matchingHands('scout').length, 2, 'the bare suffix is really ambiguous here');
   unique(died.s, 'cc-opus-5-5-scout');
 
   const idle = await run({ lastActivity: ago(2 * 3600_000) });
-  assert.match(idle.post, /^Reaping .*`spawn claude-opus-5-5 name=cc-opus-5-5-scout` revives it\.$/);
+  assert.match(idle.post, /closed after .*`spawn claude-opus-5-5 name=cc-opus-5-5-scout`: bring it back$/s);
   unique(idle.s, 'cc-opus-5-5-scout');
 
   const silent = await run({ firstPostAt: undefined, spawnedAt: ago(SILENCE_WARN_MS + 60_000) });
-  assert.match(silent.post, /`peek cc-opus-5-5-scout` shows its terminal/);
+  assert.match(silent.post, /`peek cc-opus-5-5-scout`: see its screen/);
   assert.doesNotMatch(silent.post, /`peek scout`/);
   unique(silent.s, 'cc-opus-5-5-scout');
 });
@@ -190,7 +190,7 @@ test('reaper: died, idle and silence hints use a unique command target for legac
 test('reaper: an unambiguous hand keeps its short name in hints', async () => {
   const s = reaperSetup(entry({ friendlyName: 'scout', lastActivity: ago(2 * 3600_000) }), undefined);
   await s.reaper.sweep();
-  assert.match(s.posts.out[0], /`spawn claude-opus-5-5 name=scout` revives it/);
+  assert.match(s.posts.out[0], /`spawn claude-opus-5-5 name=scout`: bring it back$/);
 });
 
 test('reaper: revival hints for a Claude hand on another engine\'s model id carry engine=claude, like stop', async () => {
@@ -198,15 +198,15 @@ test('reaper: revival hints for a Claude hand on another engine\'s model id carr
   const died = reaperSetup(e, undefined);
   died.t.sessions.clear();
   await died.reaper.sweep();
-  assert.match(died.posts.out[0], /`spawn claude-neon-4 name=scout engine=claude` revives the same identity/);
+  assert.match(died.posts.out[0], /`spawn claude-neon-4 name=scout engine=claude`: bring it back$/);
 
   const idle = reaperSetup(entry({ model: 'claude-neon-4', lastActivity: ago(2 * 3600_000) }), Date.now() - 3 * 3600_000);
   await idle.reaper.sweep();
-  assert.match(idle.posts.out[0], /`spawn claude-neon-4 name=scout engine=claude` revives it\.$/);
+  assert.match(idle.posts.out[0], /`spawn claude-neon-4 name=scout engine=claude`: bring it back$/);
 
   // An ordinary or new-family Claude id needs no override.
   const plain = reaperSetup(entry({ model: 'claude-mythos-5-2' }), undefined);
   plain.t.sessions.clear();
   await plain.reaper.sweep();
-  assert.match(plain.posts.out[0], /`spawn claude-mythos-5-2 name=scout` revives/);
+  assert.match(plain.posts.out[0], /`spawn claude-mythos-5-2 name=scout`: bring it back$/);
 });

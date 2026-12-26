@@ -1325,7 +1325,7 @@ test('progress: an agy turn with a silent tool call gets one notice; nothing is 
     clock.ahead = 900_000;
     await watch.sweep();
     assert.equal(s.posts.length, round, 'one notice per silent stretch');
-    assert.match(s.posts[round - 1], /^ℹ️ Automatic status note for people — at <time:[^>]+Z>, \*\*\[ag-gemini-4-neo\/d\] scout\*\* was in the middle of a turn and had shown no progress for 5 min \(open tool call: `execute`\)\./, 'its kind, not its title');
+    assert.match(s.posts[round - 1], /^⏳ \*\*scout\*\* has shown no progress for 5 min while running `execute`\./, 'its kind, not its title');
     await turn;
     clock.ahead = 0;
   }
@@ -1385,17 +1385,17 @@ test('interrupt: agy cancels the turn in flight, process and session stay, the n
   // As posted in the topic.
   const interrupt = async (userId = 1) => {
     const posted = await sayInTopic(actions, s.cfg, 'interrupt scout', userId);
-    if (userId === 1) assertNoteForPeople(posted, '[ag-gemini-4-neo/d] scout', 'Tester|1');
+    if (userId === 1) assertNoteForPeople(posted, 'scout', 'Tester|1');
     return posted;
   };
-  assert.match(await interrupt(), /\*\*\[ag-gemini-4-neo\/d\] scout\*\* had no turn running, so nothing was cancelled\.\n/);
+  assert.match(await interrupt(), /\*\*scout\*\* has no turn running, so nothing was stopped\.\n/);
   assert.equal(s.sent('session/cancel').length, 0);
   const turn = rt.prompt(s.entry, 'quiet STALL5000');
   const waiting = rt.prompt(s.entry, 'was waiting');
   await until(() => Boolean(rt.turnInFlight('ag-scout')));
   assert.match(await interrupt(2), /^@_\*\*Tester\|2\*\* Only this hand's creator/);
   assert.equal(s.sent('session/cancel').length, 0);
-  assert.match(await interrupt(), /the turn of \*\*\[ag-gemini-4-neo\/d\] scout\*\* was cancelled on request, and it ended\. Its session was kept; a new mention continues it\.\n/);
+  assert.match(await interrupt(), /⏹️ \*\*scout\*\*: turn stopped\. The conversation is kept, mention it to continue\.\n/);
   await turn;
   await waiting;
   assert.equal(s.log().find((l) => l.ev === 'prompt-end' && l.text === 'was waiting')?.cancelled, false);
@@ -1407,7 +1407,7 @@ test('interrupt: agy cancels the turn in flight, process and session stay, the n
   // agy does not end the turn: the existing path — stopped and degraded.
   const hung = rt.prompt(s.entry, 'stuck HANG');
   await until(() => s.log().some((l) => l.ev === 'hang'));
-  assert.match(await interrupt(), /agy was asked to cancel the turn of .*, and the turn had not ended yet\. If agy does not end it within \d+ s of the request, the spawner will try to stop its process; a second notice says whether that worked/);
+  assert.match(await interrupt(), /\*\*scout\*\* was asked to stop, but its turn has not ended yet\. If it does not end within \d+ s of the request, the spawner tries to stop its process, and a note in its home topic says how to bring it back\./);
   await hung;
   assert.match(String(s.entry.degraded), /its turn was interrupted on request and agy did not end it within 0\.4s of session\/cancel/);
   assert.equal(s.posts.length, 1);

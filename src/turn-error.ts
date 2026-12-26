@@ -1,14 +1,15 @@
 /**
  * A turn that a model error ended, as Claude Code and Codex write it in their
  * session logs, and the notice about it in the hand's home topic. The reason is
- * the engine's code for the error and the provider's text as far as it is made
- * of plain words. Only structured fields decide what the notice adds to it: a
+ * the provider's text as far as it is made of plain words, or else the engine's
+ * code for the error. Only structured fields decide what the notice adds to it: a
  * limit and when it resets, a refusal that a repeat will meet again.
  *
  * A request that is retried leaves no such end: Codex writes nothing of it in
  * its rollout, Claude Code a line of another kind (`api_error`) or nothing.
  */
 import { inferEngine } from './codex.js';
+import { statusNote, zulipTime } from './notices.js';
 import { parseDialogPane } from './question.js';
 import type { BotEntry } from './registry.js';
 
@@ -73,7 +74,7 @@ function codexLine(log: FailureLog, e: Json, at: number): void {
     const code = typeof info === 'string' ? info : isObject(info) ? Object.keys(info)[0] : undefined;
     const limit = code === 'usage_limit_exceeded';
     log.failures.push({
-      at, reason: reasonLine(code, providerText(String(p.error.message ?? ''))), refused: code !== undefined && REFUSED_RE.test(code),
+      at, reason: reasonLine(code, providerText(String(p.error.message ?? '')), limit && log.resetsAt !== undefined), refused: code !== undefined && REFUSED_RE.test(code),
       limit, resetsAt: limit ? log.resetsAt : undefined, resumes: false, past: false,
     });
   }
@@ -116,9 +117,10 @@ function claudeLine(log: FailureLog, e: Json, at: number): void {
     const text = blocks.map((b) => (typeof b.text === 'string' ? b.text : '')).join('\n');
     const quota = isObject(e.quotaLimits) ? e.quotaLimits : {};
     const limit = e.apiError === 'usage_limit_reached';
+    const resetsAt = limit && typeof quota.resetsAt === 'number' ? quota.resetsAt * 1000 : undefined;
     log.failures.push({
-      at, reason: reasonLine(e.error, text), refused: message.stop_reason === 'refusal',
-      limit, resetsAt: limit && typeof quota.resetsAt === 'number' ? quota.resetsAt * 1000 : undefined, resumes: false, past: false,
+      at, reason: reasonLine(e.error, text, resetsAt !== undefined), refused: message.stop_reason === 'refusal',
+      limit, resetsAt, resumes: false, past: false,
     });
   }
 }
@@ -148,15 +150,17 @@ function plain(text: string, max: number): string {
   return keep < words.length ? `${line.replace(/[\s:,;(·—–-]+$/, '')}…` : line;
 }
 
-/** The engine's code for the error always, unless it says nothing. */
-function reasonLine(code: unknown, text: string): string {
+/** The provider's text up to its last whole sentence, with `…` if more followed.
+ *  Where it breaks off within the first one, or says nothing, the engine's code
+ *  for the error leads. `resetKnown`: a limit whose reset time the notice gives;
+ *  what is left out there is when to try again, so it goes without the `…`. */
+function reasonLine(code: unknown, text: string, resetKnown: boolean): string {
   const known = typeof code === 'string' && /^\w{1,64}$/.test(code) && code !== 'other' && code !== 'unknown' ? code : '';
   const said = plain(text, REASON_CHARS).replace(/^…$/, '');
-  return [known, said].filter(Boolean).join(': ') || 'unknown error';
+  const cut = said.endsWith('…');
+  const whole = cut ? said.match(/^.*[a-z]{3}[.!?](?=[ …])/)?.[0] : said;
+  return whole ? whole.replace(/\.$/, '') + (cut && !resetKnown ? '…' : '') : [known, said].filter(Boolean).join(': ') || 'unknown error';
 }
-
-/** Zulip shows this in each reader's own time zone. */
-export const zulipTime = (ms: number): string => `<time:${new Date(ms).toISOString().slice(0, 19)}Z>`;
 
 /** A menu of the CLI's own, open where its input box would be. */
 export interface OpenMenu {
@@ -200,19 +204,24 @@ export function readOpenMenu(screen: string): OpenMenu | undefined {
 export const leftMenu = (entry: BotEntry, screen: string): OpenMenu | undefined =>
   ((entry.engine ?? inferEngine(entry.model)) === 'claude' && parseDialogPane(screen).kind !== 'none' ? undefined : readOpenMenu(screen));
 
-export function turnErrorNotice(n: { name: string; engine: LogEngine; target: string; failure: TurnFailure; menu?: OpenMenu; now: number }): string {
+export function turnErrorNotice(n: { name: string; engine: LogEngine; hand: string; failure: TurnFailure; menu?: OpenMenu; now: number }): string {
   const { failure: f, menu, engine } = n;
-  const out = [`⚠️ **${n.name}** (${engine}) turn ended on an error${n.now - f.at > LATE_MS ? ` at ${zulipTime(f.at)}` : ''}: \`${f.reason}\`.`];
+  const what = `⚠️ **${n.name}** stopped on a model error${n.now - f.at > LATE_MS ? ` at ${zulipTime(f.at)}` : ''}: \`${f.reason}\`.`;
+  if (f.past) return statusNote(n.name, `${what} It has started another turn since.`);
+  const out = [`${what} ${nextStep(f, n.now)}`];
   if (menu) {
-    const other = engine === 'codex' && menu.options.some((o) => OTHER_CHAT_RE.test(o));
-    out.push(`Its screen shows a menu, "${menu.title}": \`press ${n.target} <number>\` picks ${menu.options.map((o, i) => `${i + 1} (${o})`).join(', ')}.` +
-      (other ? ' A new or another chat would cut it off from its mentions; a mention closes the menu.' : engine === 'claude' ? ' Pick one before mentioning it again.' : ''));
+    const codex = engine === 'codex';
+    out.push(`A menu is open on its screen (“${menu.title}”). ${codex ? 'A mention closes it, or pick an option' : 'Pick an option first'}:`,
+      ...menu.options.map((o, i) => `- \`press ${n.hand} ${i + 1}\`: ${o}${codex && OTHER_CHAT_RE.test(o) ? ' (mentions no longer reach it then)' : ''}`));
   }
-  const reset = f.resetsAt !== undefined && f.resetsAt > n.now ? zulipTime(f.resetsAt) : undefined;
-  if (f.resumes && reset) out.push(`The limit resets at ${reset}, and it is set to continue by itself then.`);
-  else if (reset) out.push(`The limit resets at ${reset}${menu && engine === 'claude' ? '' : ' — mention it to continue after that'}.`);
-  else if (f.limit) out.push('Mention it to continue once the limit is lifted.');
-  else if (f.refused) out.push('The same request is likely to be refused again — mention it with a different one to continue.');
-  else out.push('Mention it to continue.');
-  return out.join(' ');
+  return out.join('\n');
+}
+
+function nextStep(f: TurnFailure, now: number): string {
+  if (f.resetsAt !== undefined && f.resetsAt <= now) return 'The limit has reset, mention it to continue.';
+  if (f.resetsAt !== undefined) return `The limit resets at ${zulipTime(f.resetsAt)}, ${f.resumes ? 'it continues by itself then' : 'mention it after that'}.`;
+  if (f.resumes) return 'It continues by itself once the limit resets.';
+  if (f.limit) return 'It is not known when the limit resets, mention it once it has.';
+  if (f.refused) return 'The same request will likely be refused again, mention it with a different one.';
+  return 'Mention it to continue.';
 }

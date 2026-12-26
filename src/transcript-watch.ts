@@ -101,8 +101,8 @@ export const answeredFromZulip = (pending: PendingQuestion): boolean =>
  * consulted about it would still be the hand's.
  */
 export class HandPaneError extends Error {
-  /** `seen`: the same in short and in the past tense, for a status note. */
-  constructor(message: string, readonly seen?: string) {
+  /** `brief`: the same in a few words, for a status note. */
+  constructor(message: string, readonly brief?: string) {
     super(message);
   }
 }
@@ -153,7 +153,7 @@ function onlyPane(panes: SessionPane[], own: SessionPane[], entry: Pick<BotEntry
   if (own.length === 1) {
     if (own[0].synchronized) {
       throw new HandPaneError(`the window of its pane in tmux session \`${entry.tmuxSession}\` has synchronize-panes switched on — a key for the hand would go to every pane of that window`,
-        'its window had synchronize-panes switched on');
+        'synchronize-panes is on in its window');
     }
     return own[0].id;
   }
@@ -161,7 +161,7 @@ function onlyPane(panes: SessionPane[], own: SessionPane[], entry: Pick<BotEntry
   throw new HandPaneError(own.length === 0
     ? `${n === 1 ? 'the one pane' : `none of the ${n} panes`} of its tmux session \`${entry.tmuxSession}\` is ${n === 1 ? 'not ' : ''}running the command this hand was started with — its own pane is gone, or was started by hand`
     : `${own.length} panes of its tmux session \`${entry.tmuxSession}\` were started ${how}, and I cannot tell which of them is the hand`,
-  own.length === 0 ? 'no pane of its tmux session was the one it was started in' : `${own.length} panes of its tmux session were started as this hand`);
+  own.length === 0 ? 'its own pane is gone' : `${own.length} panes were started as this hand`);
 }
 
 /** See TranscriptWatcher.ownTerminal. */
@@ -356,14 +356,14 @@ export class TranscriptWatcher {
     return {
       look: async () => {
         const { panes, screen } = await this.tmux.sessionPanes(entry.tmuxSession, own, true).catch((err) => {
-          throw isAbsentError(err) ? new HandPaneError('its tmux session is gone', 'its tmux session was gone') : err;
+          throw isAbsentError(err) ? new HandPaneError('its tmux session is gone', 'its tmux session is gone') : err;
         });
-        if (this.ownOf(panes, entry) !== own || screen === undefined) throw new HandPaneError('the hand is in another pane than before', 'the hand was in another pane than before');
+        if (this.ownOf(panes, entry) !== own || screen === undefined) throw new HandPaneError('the hand is in another pane than before', 'it is in another pane than before');
         return screen;
       },
       send: async (...args) => {
         if (!(await this.tmux.sendIfAlone(own, ...args))) {
-          throw new HandPaneError('its pane is gone or its window has synchronize-panes switched on', 'its pane was gone or its window had synchronize-panes switched on');
+          throw new HandPaneError('its pane is gone or its window has synchronize-panes switched on', 'its pane is gone, or synchronize-panes is on');
         }
       },
     };

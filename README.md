@@ -17,6 +17,7 @@ Mention the spawner at the **start** of a message in an allowed stream (or DM it
 @**CC Spawner** spawn opus-5-6 [name=scout] [effort=high]   # home = this stream + topic
 @**CC Spawner** model scout [opus-5-6] [effort=medium]    # live switch; omit model to list
 @**CC Spawner** rename scout Pathfinder                      # visible name only; follows creatorOnlyControls
+@**CC Spawner** keep scout [off]                             # never closed for idleness; follows creatorOnlyControls
 @**CC Spawner** models                                     # also: help models
 @**CC Spawner** list
 @**CC Spawner** list stopped                                 # creator, home, last activity
@@ -26,6 +27,7 @@ Mention the spawner at the **start** of a message in an allowed stream (or DM it
 @**CC Spawner** answer scout 2 | 1,3 | yes | text: … | esc   # a hand blocked on a dialog
 @**CC Spawner** show scout                                   # read its screen again, post the request in full
 @**CC Spawner** press scout 1 enter                          # raw keys (for a prompt: only where its post says so; else answer)
+@**CC Spawner** interrupt scout                              # end the turn it is working on; hand and conversation stay
 @**CC Spawner** rescan
 @**CC Spawner** help [<command>|engines]                     # overview; one command; models per engine
 ```
@@ -53,7 +55,7 @@ unresolved ties refuse without changes. Use the parenthesized target when shown:
 it may be a tmux name or a reserved `hand:<encoded-tmux>` address that cannot be
 confused with another hand's alias (the `hand:` prefix is reserved in any case,
 e.g. `HAND:`; the encoded tmux name is exact). These targets also work with `stop`, `peek`,
-`answer`, `press`, `model`, `rename` and `delete`. Hints use the same selection.
+`answer`, `press`, `interrupt`, `model`, `rename` and `delete`. Hints use the same selection.
 New names remain limited to 1–24 letters, digits or hyphens, and cannot overlap
 another identity's names, tmux, email or aliases.
 
@@ -233,8 +235,36 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
 - **Raw keys** (in streams and DMs; optionally creator/owner-only): `press` uses the `space` keyword for spaces; literal text starting with
   `-` or `--` works too, e.g. `press scout /codex:review space --base space main enter`.
   Sends are sequential, not atomic; on failure the reply lists the completed keys and recovery options.
-- **Reaping**: a hand with no public Zulip activity for 24 h (checked against Zulip before acting)
-  is stopped; its identity and conversation are kept. A hand that says nothing for 10 minutes
+- **No progress in a turn**: a hand in the middle of a turn that shows no progress for `stallNoticeMs`
+  (default `300000`, 5 min; `0` = off) gets one notice in its home topic, with the tool it is running when that is
+  known. Nothing is cancelled and no key is sent: it may be stuck, or running something long. See
+  [Hands that show no progress](#hands-that-show-no-progress).
+- **A turn ended by a model error** (usage limit, refusal, overload, login …): one notice in the hand's home
+  topic with the provider's reason and what to do next. See [Turns that end on an error](#turns-that-end-on-an-error).
+- **`interrupt <hand>`** (same access rule as `press`) ends the turn a hand is working on; the hand and its
+  conversation stay, and it takes up mentions again. With no turn running, or with a question or
+  permission prompt open, it sends nothing and says so.
+- **Reaping**: a hand that for 24 h (`inactivityMs`) had no public Zulip activity (checked against
+  Zulip before acting) and did no work in its session is stopped; its identity and conversation
+  are kept. The notice gives the time without work, or `inactivityMs` if the hand worked on for more than 5 min after its last post. `keep <hand>` exempts a hand until `keep <hand> off`, also across restarts, `rename`,
+  `stop` and revival; `list` marks it.
+  - Work is read from the session's log and those of its subagents and workflows. Claude: a message to the
+    hand (from people, a monitor, a scheduled wake-up …), a tool call or its result, by the times in the
+    transcript; its file's time says nothing, as Claude Code touches it in an idle hand too. The connector's
+    notices that its connection dropped or came back are not work, nor is an answer to them in words only.
+    Codex: any write to its rollout. agy: any ACP event but a usage count, counted anew after a restart of
+    the spawner. What the screen shows does not matter.
+  - A Claude hand with a tool call still open is not stopped, however long that takes. Other work that
+    leaves no trace in the log for 24 h does not keep a hand: a background shell command, a monitor or
+    scheduled wake-up that is silent that long, a single Codex call.
+  - A question or permission prompt that the spawner relayed keeps the hand for as long as it is open.
+    One it does not relay (any of Codex's) does not, unless it is an open tool call of Claude's.
+  - `/clear` begins another log, so for Claude every log in the project folder of the hand's directory
+    counts, with those of git worktrees that Claude made below it. Hands from before `workDir` share a
+    folder: work there in a session that is no hand's keeps them all. Codex's `/new` is not followed.
+  - A hand whose log cannot be found or read is not stopped; the spawner's log says why. That includes a
+    Claude hand that moved into a git worktree, as its transcript moves along.
+- **No sign of life**: a hand that says nothing for 10 minutes
   after starting gets a warning — it may not be connected. Messages during startup count;
   pre-launch messages do not, even if delivered late. Spawn time is rounded down to
   Zulip's seconds so same-second startup posts count. Activity uses message time,
@@ -245,6 +275,104 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
   Zulip is checked before warning, and a failed lookup is logged and retried next sweep
   rather than treated as silence.
 - Commands sent while the spawner was offline are never run; it says so once per topic.
+
+## Hands that show no progress
+
+The spawner looks at every hand each `watchIntervalMs` (20 s), beside its queue of commands and dialogs: a
+slow or hanging look delays no command and no other hand, and is not started a second time. A notice needs a **running turn** and
+`stallNoticeMs` without **progress**:
+
+| engine | a turn is running when | progress is |
+| --- | --- | --- |
+| agy | the spawner's own `session/prompt` is unanswered and not being cancelled | any ACP event but a usage count |
+| Claude | the transcript's last turn has not ended (`turn_duration`, a final `stop_reason`, an API error, `[Request interrupted by user…`) **and** the hand's screen shows it working (`esc to interrupt` in the footer, or the live status row) | a line of work in the transcript, a subagent's log that grew, or a new row on the screen |
+| Codex | the rollout's last turn event is `task_started`, not `task_complete` or `turn_aborted`, **and** the screen shows the live `… (12s • esc to interrupt)` row | a line of work in the rollout but for questions after a running command that bring nothing new, or a new row on the screen |
+
+Timers, token counts, the status row (spinner, retry countdown) and the input box are not progress, nor
+is a resize of the terminal. API retries alone are not progress either.
+
+There is one notice per silent stretch: the next one needs progress and then silence again, or a later turn.
+A restart of the spawner does not repeat a notice (it is recorded in the registry); silence is counted anew
+from the restart, and the notice then says "at least". A restart ends an agy hand's turn, so none is running.
+Nor does a log that was cut or replaced repeat it: what counts is the time of its last line of work.
+
+A Codex hand that waits for a command asks after it about once a minute (`wait`, or `write_stdin` with nothing
+to write, also inside an `exec` script). Such a question, its answer without new output, and the thinking in between
+are not progress; a script counts as such a question only if its input is plainly empty. New output, the end of the
+command, a message or any other call is progress. The notice then names the tool that started the command.
+
+The open tool call is named by the tool's name (Claude, Codex) or its ACP kind such as `execute` (agy),
+never by its title, command or arguments; a call with neither is not named. The spawner's log line of the
+notice is the same text.
+
+When in doubt there is **no notice**. In particular it stays silent when the log or the screen does not
+look as it does in Claude Code 2.1.355 and Codex 0.177.3, when a question or prompt is open, when a Claude hand waits
+for background agents or shells after its turn has ended, and, after a spawner restart, for a Codex turn whose
+start is more than 4 MiB back in its rollout. Right before it posts, the spawner reads log and screen
+again; if that takes more than 3 s, there is no notice in that pass. A command that keeps printing new text to the screen counts as
+progress even if it will never finish. A log is read once from at most 4 MiB before its end, then only where
+it grew.
+
+The hand reads its home topic too, so the notice and the replies of `interrupt` are notes for people: about the hand
+in the third person, with no mention but the silent one of the caller that starts every command reply, and with
+"*For people. scout doesn't need to reply.*" at the end. The wording is all that marks them: the bridge filters by
+stream, not by sender.
+
+`interrupt` sends Esc to a Claude or Codex hand's own pane if that screen shows a running turn and no
+dialog, then watches it for up to 3 s. The screen is read right before the key, not atomically with it.
+Each key is sent by a tmux command that itself checks that the pane is there and `synchronize-panes` is off.
+The own pane is the one tmux started with this hand's conversation id (Claude) or seed file (Codex),
+whichever pane is selected; if it cannot be told, or its window has `synchronize-panes` on, nothing is sent.
+`peek`, `press` and `model` go to the same pane.
+For agy it sends `session/cancel`; if agy does not end the turn within 30 s, the spawner tries to stop its
+process and the hand is degraded, as after `agyTurnIdleMs`. `agyTurnIdleMs` and `agyTurnMaxMs` work independently of the notice.
+
+After Esc has cut off a turn, **Codex** holds back its queue, and with it every mention, until a turn is started in
+its terminal. So once `interrupt` has seen the turn end that way, it types one line there: the last turn was
+interrupted on request and is not to be taken up again unless asked, a command may still be running, answer only OK.
+Waiting mentions follow after that. The line is typed only into an empty input box with no turn running, and is
+checked before Enter; with a draft in the box, a new turn, or a screen that cannot be read, nothing is typed and
+the reply says so and what to do. If a turn begins while the line is typed, it is taken out again.
+The pane is proven the hand's again right before the line and each key; once it cannot be, nothing more is typed and
+the reply says what was, though a change in the instant between that check and the key cannot be ruled out.
+Commands Codex had started go on (`/stop` is not sent: it would end every background process of the hand).
+`press <hand> esc` sends the bare key only: a Codex hand then takes up no mention until someone sends it a line.
+
+## Turns that end on an error
+
+When a model error ends a turn of a Claude or Codex hand, its home topic gets a notice, e.g.
+``⚠️ **scout** stopped on a model error: `This request has been flagged for possible cybersecurity risk`. The same request will likely be refused again, mention it with a different one.``
+It is found with the same look at the log as above, so within `watchIntervalMs`, and is posted with `stallNoticeMs` `0` too.
+
+| engine | a turn ended on an error when | seen in |
+| --- | --- | --- |
+| Codex | the rollout's `task_complete` carries an `error` | 0.177.3 |
+| Claude | the transcript has an assistant line with `isApiErrorMessage` and the turn does not go on after it | 2.1.355 |
+
+- The reason is the provider's (or the CLI's) own text
+  **up to the first thing that is not a plain word**; `…` marks the cut. Plain are English words of ASCII letters, `/login`, numbers of
+  up to 7 digits (`429`, `4:55pm`, `5-hour`) and field paths like `messages.1.content.0`, with ordinary punctuation. Only the first line
+  is used, at most 200 characters of it. Text that was cut ends with its last whole sentence
+  and `…` (without it for a limit whose reset time the notice gives); if it has none, or no text is left, the
+  error's code from the log (Codex: `codex_error_info`, unless it is `other`; Claude: `error`) leads the reason.
+  - Guaranteed: the text ends before the first quotation (any opening quotation mark or backtick), `=`, `@`, URL, e-mail or IP address,
+    host name with dots, file path or markup, and before the first word that mixes letters and digits in any way but those above.
+    It also ends right after the first word that contains `key`, `token`, `secret`, `pass`, `pwd`, `credential`, `cookie`,
+    `authorization`, `bearer` or `basic`.
+  - Not guaranteed: plain words before that point are posted as they are. If a provider repeats the request without quotation marks, or
+    names a person or a letters-only secret with none of those words before it, that is posted.
+- A notice posted more than a minute after the error (the spawner or Zulip was down) says when the turn ended, in each reader's time zone.
+- What to do next depends on structured fields only. A **limit** is named with its reset time where the log has one
+  (Claude: `quotaLimits.resetsAt`; Codex: the used-up window in `rate_limits`), and it says so when Claude Code is set to
+  go on by itself then, when the limit has reset since, or when no reset time is known. A **refusal** (Codex `invalid_prompt` and codes ending in `_policy` or `_policy_violation`, Claude `stop_reason` `refusal`)
+  says that a repeat will likely be refused too. For anything else: mention the hand to continue. A mention reaches a
+  Codex hand after an error; only Esc holds its queue back.
+- A **menu** the CLI left on the screen (Codex: `Chat paused as a precaution`; Claude: what to do about a long usage limit)
+  is named with its options, cut in the same way, each with the `press` command that picks it.
+- There is one notice per failed turn. The time of the last one is kept in the registry, so a restart, a rename or a revival does
+  not repeat it; what failed before the spawner first looked at a hand is not told of. Of what failed while the spawner was
+  down, only the hand's last turn is. If another turn has begun by then, the notice says so and that it is for people. A notice that could not be posted is tried again at the next look.
+- Requests that were retried with success, interrupted turns and stopped hands get none. The notice mentions nobody and wakes no hand.
 
 ## Models and effort
 
@@ -752,7 +880,7 @@ agy encodes effort in its model ids: agy 1.5.21 lists
 ## Control configuration and upgrade notes
 
 - `creatorOnlyControls` is a boolean, default **false**: any caller allowed to use the
-  spawner may `rename`, switch models live, answer model menus, `press`, answer permission
+  spawner may `rename`, `keep`, switch models live, answer model menus, `press`, `interrupt`, answer permission
   prompts, and revive with another model or home topic/stream. Set **true** to restrict
   those controls to creator/owner (with the adopted-hand exception below).
 - `ownerUserId` is optional: omitted or `null` means **no owner**, never implicit user 9.
@@ -808,8 +936,9 @@ request. Two rules decide it:
   gone while the session lives on, or it was restarted without that id); its
   program has exited; several panes were started for it; or its window has
   tmux's `synchronize-panes` on, which would hand every key to all panes of
-  the window. (Codex hands have no dialogs bridged; their `peek` and `press`
-  go to the session as before.)
+  the window. (Codex hands have no dialogs bridged. Their `peek`, `press`,
+  `interrupt` and live model switch go to the hand's own pane too: the one
+  started with its seed file.)
 - **The pane is fitted to the prompt.** A prompt taller than the hand's terminal
   (the pane then starts in its description, inside its command box, or under it),
   one on a pane someone made small, or a subagent's prompt whose title is one row

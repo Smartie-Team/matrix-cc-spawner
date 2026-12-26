@@ -24,16 +24,17 @@
  * the offset.
  */
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { inferEngine } from './codex.js';
 import type { AgentHost } from './host.js';
+import { shq } from './launcher.js';
 import type { Notifier } from './notifier.js';
 import {
   captureText, DialogChangedError, dialogSig, formatQuestionPosts, openToolUses, parseDialogPane, reviewShows, sameDialog, stampExpiry,
   type AskState, type DialogTerminal, type OpenToolUse, type PaneDialog, type PendingQuestion,
 } from './question.js';
 import type { BotEntry, Registry } from './registry.js';
-import type { SessionPane, Tmux } from './tmux.js';
+import { isAbsentError, type SessionPane, type Tmux } from './tmux.js';
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} [transcript] ${msg}`);
 
@@ -99,7 +100,12 @@ export const answeredFromZulip = (pending: PendingQuestion): boolean =>
  * session's, with a request that reads like the hand's — and the transcript
  * consulted about it would still be the hand's.
  */
-export class HandPaneError extends Error {}
+export class HandPaneError extends Error {
+  /** `brief`: the same in a few words, for a status note. */
+  constructor(message: string, readonly brief?: string) {
+    super(message);
+  }
+}
 
 /**
  * The hand's own pane among those of its tmux session: the one tmux started
@@ -120,17 +126,50 @@ export function ownPane(panes: SessionPane[], entry: Pick<BotEntry, 'sessionId' 
   // single ones, or double ones as tmux prints them inside its own (\").
   const id = entry.sessionId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const named = new RegExp(`--(?:session-id|resume)(?:=|\\s+)(?:\\\\?["'])?${id}(?![\\w-])`);
-  const own = panes.filter((pane) => !pane.dead && named.test(pane.command));
+  return onlyPane(panes, panes.filter((pane) => !pane.dead && named.test(pane.command)), entry, 'with this hand\'s conversation id');
+}
+
+/**
+ * The same for a Codex hand. Its conversation id is not on its command at a
+ * first launch, but its seed file is, on every launch by any version of the
+ * spawner (codexCommand): `test -r '<seed>' && exec env …` — a file of this hand
+ * alone. A pane that opens that file some other way is not the hand's. The path
+ * is compared as the launcher quotes it and, in a command that tmux prints
+ * inside double quotes, with the backslashes tmux adds. Where it still does not
+ * read back (tmux adds more to a "$" before a letter), the
+ * session's only pane will do if it was started as a Codex hand is; not any
+ * only pane, which may be what is left of a split after Codex has exited.
+ */
+export function ownCodexPane(panes: SessionPane[], entry: Pick<BotEntry, 'seedFile' | 'tmuxSession'>): string {
+  const live = panes.filter((pane) => !pane.dead);
+  const start = entry.seedFile ? `test -r ${shq(entry.seedFile)} && exec env ` : undefined;
+  const printed = start?.replace(/[\\"]/g, '\\$&');
+  let own = start && printed ? live.filter((pane) => pane.command.includes(pane.command.startsWith('"') ? printed : start)) : [];
+  if (!own.length && panes.length === 1) own = live.filter((pane) => /&& exec env .*\bCODEX_HOME=/.test(pane.command));
+  return onlyPane(panes, own, entry, 'with this hand\'s seed file');
+}
+
+function onlyPane(panes: SessionPane[], own: SessionPane[], entry: Pick<BotEntry, 'tmuxSession'>, how: string): string {
   if (own.length === 1) {
     if (own[0].synchronized) {
-      throw new HandPaneError(`the window of its pane in tmux session \`${entry.tmuxSession}\` has synchronize-panes switched on — a key for the hand would go to every pane of that window`);
+      throw new HandPaneError(`the window of its pane in tmux session \`${entry.tmuxSession}\` has synchronize-panes switched on — a key for the hand would go to every pane of that window`,
+        'synchronize-panes is on in its window');
     }
     return own[0].id;
   }
   const n = panes.length;
   throw new HandPaneError(own.length === 0
-    ? `${n === 1 ? 'the one pane' : `none of the ${n} panes`} of its tmux session \`${entry.tmuxSession}\` is running the command this hand was started with — its own pane is gone, or was started by hand`
-    : `${own.length} panes of its tmux session \`${entry.tmuxSession}\` were started with this hand's conversation id, and I cannot tell which of them is the hand`);
+    ? `${n === 1 ? 'the one pane' : `none of the ${n} panes`} of its tmux session \`${entry.tmuxSession}\` is ${n === 1 ? 'not ' : ''}running the command this hand was started with — its own pane is gone, or was started by hand`
+    : `${own.length} panes of its tmux session \`${entry.tmuxSession}\` were started ${how}, and I cannot tell which of them is the hand`,
+  own.length === 0 ? 'its own pane is gone' : `${own.length} panes were started as this hand`);
+}
+
+/** See TranscriptWatcher.ownTerminal. */
+export interface OwnTerminal {
+  /** The screen, with its attributes. */
+  look(): Promise<string>;
+  /** `args` as for tmux send-keys. */
+  send(...args: string[]): Promise<void>;
 }
 
 /** The dialog is one the pane does not show whole. */
@@ -143,6 +182,8 @@ interface PendingFallback {
 
 export class TranscriptWatcher {
   private readonly pending = new Map<string, PendingFallback>();
+  /** Questions that were not on screen at a sweep (see dropAnswered). */
+  private readonly offScreen = new WeakSet<PendingQuestion>();
   /** AskUserQuestion tool_use ids seen per hand — the matching tool_result is the resolution. */
   private readonly questionUses = new Map<string, Set<string>>();
   /** Per hand (tmux session): the pane its screen was last read from, proven
@@ -176,6 +217,29 @@ export class TranscriptWatcher {
 
   transcriptPath(sessionId: string, workDir?: string): string {
     return transcriptPath(this.paths.agentsHome, workDir ?? this.paths.projectDir, sessionId);
+  }
+
+  /**
+   * The logs written since a Claude hand's launch that are its own or may be;
+   * undefined when its session's is not found. `/clear` begins another session,
+   * which the registry does not know: so all sessions in the hand's project folder, and in those of git worktrees made below its
+   * directory (a session moves there with the hand), but for those of other
+   * hands. Hands from before `workDir` share a folder: a session in it that is
+   * nobody's may be any of theirs.
+   */
+  async handLogs(entry: BotEntry): Promise<string[] | undefined> {
+    const own = this.transcriptPath(entry.sessionId, entry.workDir);
+    if ((await this.host.size(own)) === undefined) return undefined;
+    const minutes = Math.ceil((Date.now() - Date.parse(entry.spawnedAt)) / 60_000) + 1;
+    const { stdout } = await this.host.exec('sh', ['-c',
+      'm=$2; set -- "$1" "$1"-*-claude-worktrees-*; [ -d "$2" ] || set -- "$1"; exec find -H "$@" -type f -name "*.jsonl" -mmin "-$m"',
+      'sh', dirname(own), String(minutes)]);
+    const others = new Set(this.registry.all().filter((e) => e.tmuxSession !== entry.tmuxSession).map((e) => e.sessionId));
+    const projects = dirname(dirname(own));
+    return stdout.split('\n').filter((path) => {
+      const session = path.slice(projects.length + 1).split('/')[1]?.replace(/\.jsonl$/, '');
+      return session !== undefined && !others.has(session);
+    });
   }
 
   async sweep(): Promise<void> {
@@ -270,12 +334,39 @@ export class TranscriptWatcher {
   }
 
   /** Where this hand's terminal is, for raw keys, `peek` and the live model
-   *  switch: its own pane (by id). Rejects (HandPaneError) when that cannot be
-   *  told. Only Claude Code hands are started in a way that tells it; a Codex
-   *  hand is its session's active pane, as before. */
+   *  switch: its own pane (by id), whichever is selected. Rejects
+   *  (HandPaneError) when that cannot be told. */
   async handPane(entry: BotEntry): Promise<string> {
-    if ((entry.engine ?? inferEngine(entry.model)) === 'codex') return entry.tmuxSession;
-    return ownPane((await this.tmux.sessionPanes(entry.tmuxSession)).panes, entry);
+    const { panes } = await this.tmux.sessionPanes(entry.tmuxSession);
+    return this.ownOf(panes, entry);
+  }
+
+  private ownOf(panes: SessionPane[], entry: BotEntry): string {
+    return (entry.engine ?? inferEngine(entry.model)) === 'codex' ? ownCodexPane(panes, entry) : ownPane(panes, entry);
+  }
+
+  /**
+   * The pane `own` that handPane gave, for a sequence of looks and keys. Each
+   * look proves anew, in the tmux command that reads the screen, that the pane
+   * is the hand's; each key goes out only if tmux finds the pane there and its
+   * window not synchronized as it sends. A HandPaneError from `send` means that
+   * this key was not sent.
+   */
+  ownTerminal(entry: BotEntry, own: string): OwnTerminal {
+    return {
+      look: async () => {
+        const { panes, screen } = await this.tmux.sessionPanes(entry.tmuxSession, own, true).catch((err) => {
+          throw isAbsentError(err) ? new HandPaneError('its tmux session is gone', 'its tmux session is gone') : err;
+        });
+        if (this.ownOf(panes, entry) !== own || screen === undefined) throw new HandPaneError('the hand is in another pane than before', 'it is in another pane than before');
+        return screen;
+      },
+      send: async (...args) => {
+        if (!(await this.tmux.sendIfAlone(own, ...args))) {
+          throw new HandPaneError('its pane is gone or its window has synchronize-panes switched on', 'its pane is gone, or synchronize-panes is on');
+        }
+      },
+    };
   }
 
   /** Was this post made by this run of the spawner? A permission prompt's
@@ -459,7 +550,10 @@ export class TranscriptWatcher {
 
   /** Unresolved tool_uses from the transcript's tail; undefined without a transcript. */
   private async pendingToolUses(entry: BotEntry): Promise<OpenToolUse[] | undefined> {
-    const path = this.transcriptPath(entry.sessionId, entry.workDir);
+    return this.openIn(this.transcriptPath(entry.sessionId, entry.workDir));
+  }
+
+  private async openIn(path: string): Promise<OpenToolUse[] | undefined> {
     const size = await this.host.size(path);
     if (size === undefined) return undefined;
     const from = Math.max(0, size - TOOL_USE_TAIL_BYTES);
@@ -508,7 +602,23 @@ export class TranscriptWatcher {
     this.given.delete(entry.tmuxSession);
     // Permission prompts leave no marker we can key on: the dialog vanishing IS the resolution.
     if (isPermission(entry)) await this.resolvePermission(entry);
+    else if (entry.pendingQuestion) await this.dropAnswered(entry, entry.pendingQuestion);
     await this.restore(entry);
+  }
+
+  /** A question's answer is told of when the transcript brings it (check) — if
+   *  the call that asked is known, which it is not after a restart. So one that
+   *  is off screen for a second sweep, and that no open call in the hand's
+   *  sessions asks, is over. Without a transcript that cannot be told. */
+  private async dropAnswered(entry: BotEntry, pending: PendingQuestion): Promise<void> {
+    if (!this.offScreen.has(pending)) return void this.offScreen.add(pending);
+    const logs = await this.handLogs(entry);
+    if (!logs) return;
+    for (const path of logs) {
+      if (!path.includes('/subagents/') && (await this.openIn(path))?.some((use) => use.name === 'AskUserQuestion')) return;
+    }
+    log(`${entry.personaName}: its question is no longer open — closed it out`);
+    this.registry.update(entry, { pendingQuestion: undefined });
   }
 
   /** The post of a prompt that could be answered from here was made by an

@@ -268,6 +268,12 @@ test('rename grammar accepts friendly/full/mention targets and strictly rejects 
   }
 });
 
+test('keep takes a hand and an optional off, nothing else', () => {
+  assert.deepEqual(parseCommand('keep scout'), { kind: 'keep', target: 'scout' });
+  assert.deepEqual(parseCommand('keep scout OFF'), { kind: 'keep', target: 'scout', off: true });
+  for (const text of ['keep', 'keep scout on', 'keep scout off now', 'keep scout busy please']) assert.equal(parseCommand(text).kind, 'help', text);
+});
+
 test('peek here accepts either ordering and keeps DM as the default', () => {
   assert.deepEqual(parseCommand('peek scout'), { kind: 'peek', target: 'scout' });
   assert.deepEqual(parseCommand('peek scout here'), { kind: 'peek', target: 'scout', here: true });

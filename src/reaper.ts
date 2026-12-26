@@ -2,11 +2,13 @@
  * Reaper (ported from cc-spawner) — periodic sweep over alive hands plus the
  * startup reconcile.
  *
- * Activity = PUBLIC Zulip traffic only (the hand's posts/reactions). Internal
- * work does not count: a hand that never posts for `inactivityMs` is reaped
- * even if busy. Before reaping, Zulip itself is asked for the hand's newest
- * message, so an outage of the spawner's event queue never reaps an active
- * hand. Reaping keeps the identity: the bot, its files and its transcript stay.
+ * A hand is idle when, for `inactivityMs`, it neither showed PUBLIC Zulip
+ * activity (its posts/reactions) nor worked, by its session logs (Claude, Codex:
+ * progress.ts, worked) or its runtime (agy). What its screen shows does not
+ * count. Before reaping, Zulip itself is asked for the hand's newest message, so
+ * an outage of the spawner's event queue never reaps an active hand; and a log that cannot be found or read keeps it. So does a
+ * question or permission prompt the spawner knows to be open, and the mark
+ * `keepOpen`. Reaping keeps the identity: the bot, its files and its transcript stay.
  *
  * Also warns once when a hand has said nothing at all since launch — the sign
  * of a hand that never connected to Zulip.
@@ -14,6 +16,7 @@
 import type { SpawnerConfig } from './config.js';
 import { isPlausibleMessageTime } from './activity-time.js';
 import { reviveCommand } from './commands.js';
+import { peekLine, shortName, statusNote } from './notices.js';
 import type { Notifier } from './notifier.js';
 import type { BotEntry, Registry } from './registry.js';
 import type { Tmux } from './tmux.js';
@@ -24,6 +27,8 @@ export interface AgyHands {
   /** Respawn + session/load after a spawner restart; degrades on failure. */
   resume(entry: BotEntry): Promise<void>;
   stop(key: string): Promise<void>;
+  /** Epoch ms of the last thing it did in this run; now while it has something to do. */
+  lastWorkAt(key: string): number | undefined;
 }
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} [reaper] ${msg}`);
@@ -31,12 +36,20 @@ const log = (msg: string) => console.log(`${new Date().toISOString()} [reaper] $
 /** Epoch ms of the newest message a hand's bot sent, anywhere, or undefined. */
 export type LastPostLookup = (entry: Pick<BotEntry, 'botUserId' | 'botEmail'>) => Promise<number | undefined>;
 
+/** Did a hand in tmux do anything in the last `ms`? Rejects when that cannot be told. */
+export type WorkLookup = (entry: BotEntry, ms: number) => Promise<boolean>;
+
 export const SILENCE_WARN_MS = 10 * 60_000;
+/** The turn that made a hand's last post may go on for this long after it and
+ *  still count as that post, when the notice tells the time without work. */
+const POST_TURN_MS = 5 * 60_000;
 
 function formatDuration(ms: number): string {
-  const minutes = Math.round(ms / 60_000);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.round((minutes / 60) * 10) / 10}h`;
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'}`;
+  return `${Math.floor(hours / 24)} days`;
 }
 
 export class Reaper {
@@ -46,6 +59,7 @@ export class Reaper {
     private readonly notifier: Notifier,
     private readonly config: Pick<SpawnerConfig, 'inactivityMs'>,
     private readonly lastPost: LastPostLookup,
+    private readonly worked: WorkLookup,
     private readonly agy?: AgyHands,
   ) {}
 
@@ -108,7 +122,7 @@ export class Reaper {
     if (!this.agy?.owns(entry) && !(await this.tmux.hasSession(entry.tmuxSession))) {
       log(`${entry.personaName}: session died`);
       this.registry.update(entry, { status: 'reaped', endReason: 'died' });
-      await this.notifier.postHome(entry, `${entry.personaName} exited on its own (tmux session gone). \`${reviveCommand(entry.model, entry.engine, this.registry.commandTarget(entry))}\` revives the same identity and conversation.`);
+      await this.notifier.postHome(entry, this.closed(entry, `⚠️ **${shortName(entry)}** exited on its own.`));
       return;
     }
 
@@ -122,25 +136,37 @@ export class Reaper {
         this.registry.update(entry, { firstPostAt: new Date(posted).toISOString() });
       } else if (!entry.firstPostAt) { // An event may have arrived during the lookup.
         this.registry.update(entry, { silenceWarned: true });
-        await this.notifier.postHome(entry, `⚠️ **${entry.personaName}** has not posted anything in ${formatDuration(sinceSpawn)} since it started — it may not be connected to Zulip. \`peek ${this.registry.commandTarget(entry)}\` shows its terminal.`);
+        await this.notifier.postHome(entry, statusNote(shortName(entry),
+          `⚠️ **${shortName(entry)}** has not posted anything in the ${formatDuration(sinceSpawn)} since it started. It may not be connected to Zulip.\n${peekLine(entry, this.registry.commandTarget(entry))}`));
       }
     }
 
-    let last = Date.parse(entry.lastActivity) || 0;
-    if (Date.now() - last <= this.config.inactivityMs) return;
+    const { inactivityMs } = this.config;
+    const last = () => Date.parse(entry.lastActivity) || 0;
+    if (Date.now() - last() <= inactivityMs) return;
     // Our own view says idle; ask Zulip before acting on it.
     const posted = await this.lastPost(entry);
-    if (isPlausibleMessageTime(posted) && posted > last) {
-      last = posted;
+    if (isPlausibleMessageTime(posted) && posted > last()) {
       this.registry.update(entry, { lastActivity: new Date(posted).toISOString() });
-      if (Date.now() - last <= this.config.inactivityMs) return;
     }
+    if (entry.keepOpen || entry.pendingQuestion || Date.now() - last() <= inactivityMs) return;
+    // agy: nothing is awaited between this look and the stop, so no wake gets in between.
+    if (this.agy?.owns(entry) ? Date.now() - (this.agy.lastWorkAt(entry.tmuxSession) ?? 0) <= inactivityMs : await this.worked(entry, inactivityMs)) return;
+    // A post may have arrived meanwhile.
+    if (Date.now() - last() <= inactivityMs) return;
 
-    const idle = formatDuration(Date.now() - last);
-    log(`${entry.personaName}: idle ${idle} — reaping`);
-    await this.notifier.postHome(entry, `Reaping ${entry.personaName} — no public activity for ~${idle}. Its identity and conversation are kept; \`${reviveCommand(entry.model, entry.engine, this.registry.commandTarget(entry))}\` revives it.`);
+    log(`${entry.personaName}: idle ${formatDuration(Date.now() - last())} — reaping`);
+    const agyWorkAt = this.agy?.owns(entry) ? this.agy.lastWorkAt(entry.tmuxSession) ?? 0 : undefined;
     if (this.agy?.owns(entry)) await this.agy.stop(entry.tmuxSession);
     else await this.tmux.killSession(entry.tmuxSession);
     this.registry.update(entry, { status: 'reaped', endReason: 'reaped-idle' });
+    let idleMs = Date.now() - Math.max(last(), agyWorkAt ?? 0);
+    // It may have worked on after its last post: then only the limit is certain.
+    if (agyWorkAt === undefined && (await this.worked(entry, idleMs - POST_TURN_MS).catch(() => true))) idleMs = inactivityMs;
+    await this.notifier.postHome(entry, this.closed(entry, `💤 **${shortName(entry)}** closed after ${formatDuration(idleMs)} without work.`));
+  }
+
+  private closed(entry: BotEntry, what: string): string {
+    return `${what} Its conversation and files are kept.\n- \`${reviveCommand(entry.model, entry.engine, this.registry.commandTarget(entry))}\`: bring it back`;
   }
 }

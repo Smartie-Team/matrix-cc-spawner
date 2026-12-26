@@ -45,7 +45,7 @@ export interface SpawnerConfig {
   allowedResidents: (number | '*')[];
   /** Max concurrently alive hands. */
   maxSessions: number;
-  /** Reap a hand after this long without PUBLIC Zulip activity (default 24h). */
+  /** Reap a hand after this long without PUBLIC Zulip activity or work in its session log (default 24h). */
   inactivityMs: number;
   /** Reaper sweep interval (default 10 min). */
   reapIntervalMs: number;
@@ -103,6 +103,10 @@ export interface SpawnerConfig {
   agyTurnIdleMs?: number;
   /** Optional hard cap on one agy turn (ms), tool calls included; same handling. Default off (0/unset). */
   agyTurnMaxMs?: number;
+  /** A hand in the middle of a turn that shows no progress for this long (ms)
+   *  gets one notice in its home topic; nothing is cancelled. Default 300000
+   *  (5 min); 0 = off. */
+  stallNoticeMs?: number;
   /** node binary that runs zulip_mcp under the bridge. */
   nodeBin: string;
   /** zulip_mcp entry point (build/index.js). */
@@ -123,6 +127,8 @@ export interface SpawnerConfig {
   catchupLimit: number;
 }
 
+export const STALL_NOTICE_DEFAULT_MS = 5 * 60_000;
+
 const HOME = homedir();
 export const STATE_DIR = process.env.CC_SPAWNER_STATE_DIR ?? join(HOME, '.cc-spawner');
 export const REGISTRY_PATH = join(STATE_DIR, 'registry.json');
@@ -141,6 +147,7 @@ const DEFAULTS: SpawnerConfig = {
   inactivityMs: 24 * 60 * 60 * 1000,
   reapIntervalMs: 10 * 60 * 1000,
   watchIntervalMs: 20 * 1000,
+  stallNoticeMs: STALL_NOTICE_DEFAULT_MS,
   paneRows: 50,
   paneMaxRows: 1000,
   projectDir: join(HOME, 'workspace'),
@@ -175,6 +182,9 @@ export function loadConfig(): SpawnerConfig {
       cfg.adminUserIds.some(id => !Number.isSafeInteger(id) || id <= 0))) throw new Error('adminUserIds must be an array of positive user ids');
   if (cfg.ownerUserId != null && (!Number.isSafeInteger(cfg.ownerUserId) || cfg.ownerUserId <= 0)) throw new Error('ownerUserId must be a positive user id');
   if (typeof cfg.creatorOnlyControls !== 'boolean') throw new Error('creatorOnlyControls must be a boolean');
+
+  const stall = cfg.stallNoticeMs;
+  if (typeof stall !== 'number' || !Number.isSafeInteger(stall) || stall < 0) throw new Error('stallNoticeMs must be a whole number of milliseconds (0 = off)');
 
   const cells = (key: 'paneRows' | 'paneCols' | 'paneMaxRows', min: number, max: number): void => {
     const n = cfg[key];

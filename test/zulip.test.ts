@@ -82,29 +82,45 @@ test('provisioner treats unauthorized subscription as failure', async () => {
   await assert.rejects(p.subscribe(5, 'secret'), /may not subscribe/);
 });
 
-test('lastPostOf: own bot key, sender:me, newest virtual anchor and seconds-to-ms conversion', async () => {
+interface StoredMessage { sender: string; timestamp: number; public: boolean; received: boolean }
+
+/** `GET /messages` as Zulip answers it to one bot: a user it does not know is
+ *  an error, and history the bot did not receive needs a channel term. */
+function messagesAs(users: string[], stored: StoredMessage[]) {
+  return (_body: URLSearchParams, url: URL) => {
+    const narrow = JSON.parse(url.searchParams.get('narrow')!) as { operator: string; operand: string }[];
+    assert.equal(url.searchParams.get('anchor'), 'newest');
+    assert.equal(url.searchParams.get('num_after'), '0');
+    const all = narrow.some((t) => t.operator === 'streams' && t.operand === 'public');
+    let found = stored.filter((m) => (all ? m.public : m.received));
+    for (const { operator, operand } of narrow) {
+      if (operator !== 'sender') continue;
+      if (!users.includes(operand)) return { result: 'error', msg: `Invalid narrow operator: unknown user ${operand}`, code: 'BAD_NARROW' };
+      found = found.filter((m) => m.sender === operand);
+    }
+    return { result: 'success', messages: found.sort((a, b) => a.timestamp - b.timestamp).slice(-Number(url.searchParams.get('num_before'))) };
+  };
+}
+
+test('lastPostOf: newest post of the bot, asked with its own key, in every stream it can read', async () => {
   const email = 'fuzzer-bot@example.org';
-  const timestamps = [1794000180, 1794000900, 1794000960]; // 21:23, 21:35, 21:36Z
-  const { fetch, calls } = fakeZulip({
-    'GET /bots': () => ({ result: 'success', bots: [{ username: email, api_key: 'fixture-only-key' }] }),
-    'GET /messages': (_body, url) => {
-      assert.deepEqual(JSON.parse(url.searchParams.get('narrow')!), [{ operator: 'sender', operand: 'me' }]);
-      assert.equal(url.searchParams.get('anchor'), 'newest');
-      assert.equal(url.searchParams.get('num_before'), '1');
-      assert.equal(url.searchParams.get('num_after'), '0');
-      assert.equal(url.searchParams.get('include_anchor'), 'true');
-      // 'newest' is a virtual anchor beyond the last message, not a real
-      // included message. One message before it is the newest, not two rows.
-      return { result: 'success', messages: timestamps.slice(-1).map((timestamp) => ({ timestamp })) };
-    },
-  });
-  const provisioner = new Provisioner(new ZulipClient(creds, fetch));
-  const posted = await provisioner.lastPostOf(email.toUpperCase(), (ownCreds) => {
-    assert.deepEqual(ownCreds, { email, key: 'fixture-only-key', site: creds.site });
-    return new ZulipClient(ownCreds, fetch);
-  });
-  assert.equal(posted, Date.parse('2026-11-06T21:36:00Z'));
-  assert.deepEqual(calls, ['GET /bots', 'GET /messages']);
+  const received = { sender: email, timestamp: 1794000900, public: false, received: true };
+  const elsewhere = { sender: email, timestamp: 1794000960, public: true, received: false }; // 21:36Z
+  const others = { sender: 'human@example.org', timestamp: 1794009999, public: true, received: true };
+  for (const [stored, newest] of [
+    [[received, elsewhere, others], elsewhere], [[{ ...received, timestamp: 1794001000 }, elsewhere, others], { timestamp: 1794001000 }],
+    [[received], received], [[elsewhere], elsewhere], [[others], undefined],
+  ] as [StoredMessage[], { timestamp: number } | undefined][]) {
+    const { fetch } = fakeZulip({
+      'GET /bots': () => ({ result: 'success', bots: [{ username: email, api_key: 'fixture-only-key' }] }),
+      'GET /messages': messagesAs([email, 'human@example.org'], stored),
+    });
+    const posted = await new Provisioner(new ZulipClient(creds, fetch)).lastPostOf(email.toUpperCase(), (ownCreds) => {
+      assert.deepEqual(ownCreds, { email, key: 'fixture-only-key', site: creds.site });
+      return new ZulipClient(ownCreds, fetch);
+    });
+    assert.equal(posted, newest && newest.timestamp * 1000);
+  }
 });
 
 test('lastPostOf: successful empty history is distinct from an owner-list failure', async () => {

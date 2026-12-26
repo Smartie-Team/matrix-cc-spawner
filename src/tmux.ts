@@ -10,6 +10,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import type { AgentHost } from './host.js';
+import { shq } from './launcher.js';
 
 // "server exited unexpectedly": the server quit because its last session just
 // ended (default exit-empty) — no server, hence no session. "no current target":
@@ -182,6 +183,23 @@ export class Tmux {
   /** Literal text (no key-name interpretation — `-l`). */
   async sendText(target: string, text: string): Promise<void> {
     await this.tmux(['send-keys', '-t', paneTarget(target), '-l', '--', text]);
+  }
+
+  /** send-keys with `args` to the pane with this id, if it is there, its
+   *  program runs and its window has `synchronize-panes` off — looked at by
+   *  tmux in the very command that sends. False: nothing was sent, or there is
+   *  no such pane any more. */
+  async sendIfAlone(pane: string, ...args: string[]): Promise<boolean> {
+    let said: string;
+    try {
+      said = (await this.tmux(['if-shell', '-F', '-t', pane, `#{==:#{pane_id} #{pane_dead} #{pane_synchronized},${pane} 0 0}`,
+        `${['send-keys', '-t', pane, ...args].map(shq).join(' ')} ; display-message -p sent`, 'display-message -p kept'])).stdout.trim();
+    } catch (err) {
+      if (isAbsentError(err)) return false;
+      throw err;
+    }
+    if (said !== 'sent' && said !== 'kept') throw new Error(`tmux did not say whether it sent the keys to ${pane}`);
+    return said === 'sent';
   }
 
   async listSessions(): Promise<string[]> {

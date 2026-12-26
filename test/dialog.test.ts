@@ -2290,7 +2290,7 @@ test("when the hand's own pane cannot be told, nothing is read and nothing is ke
   await s.watcher.sweep();
   await s.watcher.sweep();
   assert.equal(s.posts.out.length, 2);
-  assert.match(s.posts.out[1], /^⚠️ \*\*Claude-Code-opus-5-5-scout\*\*: the one pane of its tmux session `cc-opus-5-5-scout` is running the command this hand was started with — its own pane is gone, or was started by hand\. I read a hand's prompts from its own pane and send keys only there, so until this is put right I relay none of its permission prompts or questions, and pass on no answer to them\.$/);
+  assert.match(s.posts.out[1], /^⚠️ \*\*Claude-Code-opus-5-5-scout\*\*: the one pane of its tmux session `cc-opus-5-5-scout` is not running the command this hand was started with — its own pane is gone, or was started by hand\. I read a hand's prompts from its own pane and send keys only there, so until this is put right I relay none of its permission prompts or questions, and pass on no answer to them\.$/);
   // The card is still there; an answer to it goes nowhere, and says why.
   assert.match((await s.run('answer scout 1')).content, /^Could not deliver the answer to .*: the one pane of its tmux session .* its own pane is gone, or was started by hand\. No keys sent\.$/);
   assert.match((await s.run('press scout 1')).content, /^No keys sent to .*: the one pane of its tmux session/);

@@ -102,6 +102,9 @@ test('config: collaborative controls default, optional owner, strict boolean val
     assert.equal(load({ ownerUserId: 10, creatorOnlyControls: true }).ownerUserId, 10);
     assert.equal(load({ creatorOnlyControls: true }).creatorOnlyControls, true);
     for (const ownerUserId of [0, -1, 1.5, '9', false]) assert.throws(() => load({ ownerUserId }), /ownerUserId/);
+    assert.equal(load().stallNoticeMs, 300_000);
+    assert.equal(load({ stallNoticeMs: 0 }).stallNoticeMs, 0);
+    for (const stallNoticeMs of [null, -1, 1.5, '300000', false]) assert.throws(() => load({ stallNoticeMs }), /stallNoticeMs must be a whole number/);
     for (const creatorOnlyControls of [null, 0, 1, 'false', 'true']) assert.throws(() => load({ creatorOnlyControls }), /creatorOnlyControls must be a boolean/);
   } finally {
     if (previous === undefined) delete process.env.CC_SPAWNER_CONFIG;

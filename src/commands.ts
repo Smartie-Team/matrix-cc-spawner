@@ -13,6 +13,7 @@
  *   answer <name> <choice>
  *   show [<name>]          (aliases: request, refresh)
  *   press <name> <keys…>
+ *   interrupt <name>
  *   rescan
  *   help [<command>|engines]
  *
@@ -23,6 +24,7 @@ export type Command =
   /** `anyClaudeId` (`engine=claude`): a Claude hand takes an id that names another engine's model. */
   | { kind: 'model'; target: string; model?: string; effort?: string; anyClaudeId?: boolean }
   | { kind: 'rename'; target: string; friendly: string }
+  | { kind: 'keep'; target: string; off?: boolean }
   | { kind: 'models' }
   | { kind: 'list'; stopped?: boolean; bySize?: boolean; creator?: 'mine' | 'unknown' | number }
   | { kind: 'delete'; target: string; confirm?: boolean; forceLegacy?: boolean; legacyToken?: string }
@@ -32,6 +34,7 @@ export type Command =
   /** Without a target: the one hand blocked on a dialog in the invoking topic. */
   | { kind: 'show'; target?: string }
   | { kind: 'press'; target: string; keys: string[] }
+  | { kind: 'interrupt'; target: string }
   | { kind: 'rescan' }
   /** `topic`: `help <topic>`, or the command whose arguments did not parse. */
   | { kind: 'help'; topic?: string; error?: string; unknownVerb?: boolean };
@@ -515,6 +518,11 @@ function parseVerb(body: string): Command {
       if (!FRIENDLY_RE.test(tokens[2])) return { kind: 'help', error: `bad name \`${tokens[2]}\` — use 1-24 chars of [A-Za-z0-9-]` };
       return { kind: 'rename', target: tokens[1], friendly: tokens[2] };
     }
+    case 'keep': {
+      const off = tokens[2]?.toLowerCase() === 'off';
+      if (!tokens[1] || (tokens[2] && !off)) return { kind: 'help', error: 'keep needs a hand and optional off — `keep <name> [off]`' };
+      return extra(3) ?? { kind: 'keep', target: tokens[1], ...(off ? { off } : {}) };
+    }
     case 'models':
       return extra(1) ?? { kind: 'models' };
     case 'list': {
@@ -574,6 +582,8 @@ function parseVerb(body: string): Command {
     case 'press':
     case 'keys':
       return buildPressCommand(tokens[1], tokens.slice(2).join(' '));
+    case 'interrupt':
+      return extra(2) ?? (tokens[1] ? { kind: 'interrupt', target: tokens[1] } : { kind: 'help', error: 'interrupt needs a target — `interrupt <name>`' });
     case 'rescan':
     case 'scan':
       return extra(1) ?? { kind: 'rescan' };

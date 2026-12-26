@@ -21,6 +21,7 @@ import { testConfig, tmp, withHandPanes } from './helpers.js';
 import { CLAUDE_323_CONFIRM, CLAUDE_323_CHANGED, CLAUDE_CONFIRM, CLAUDE_CHANGED, CODEX_MODELS, CODEX_REASONING, CODEX_CHANGED } from './model-fixtures.js';
 
 const home: Where = { kind: 'stream', streamName: 'cc-hands', streamId: 7, topic: 'old' };
+const said = async (r: Promise<{ content: string }>) => (await r).content;
 const elsewhere: Where = { kind: 'stream', streamName: 'elsewhere', streamId: 8, topic: 'new' };
 function fixture(overrides: Partial<SpawnerConfig> = {}) {
   const dir = tmp();
@@ -652,6 +653,44 @@ test('strict mode: unknown historical creator stays unknown; only owner may rena
   assert.match((await f.run('rename scout Pathfinder')).content, /creator \(user unknown\)/);
   assert.match((await f.run('rename scout Pathfinder', home, 9)).content, /Renamed/);
   assert.equal(e.spawnedBy, undefined);
+});
+
+test('keep: the mark survives restart, stop, rename and revival; list shows it; `off` removes it', async () => {
+  const f = fixture();
+  f.prior({ status: 'alive' });
+  f.state.running = true;
+  assert.equal(f.registry.all()[0].keepOpen, undefined);
+  assert.doesNotMatch(await said(f.run('list')), /stays open/);
+  assert.match(await said(f.run('keep scout')), /stays open.*`keep scout off`/);
+  assert.match(await said(f.run('list')), /📌 stays open/);
+  await f.run('rename scout Pathfinder');
+  await f.run('stop Pathfinder');
+  assert.match(await said(f.run('spawn sonnet-5-5 name=Pathfinder')), /^Revived/);
+  const reloaded = new Registry(join(f.dir, 'registry.json'));
+  reloaded.load();
+  assert.equal(reloaded.all().length, 2);
+  assert.equal(reloaded.findAlive('Pathfinder')?.keepOpen, true);
+  assert.match(await said(f.run('list')), /📌 stays open/);
+  assert.match(await said(f.run('keep Pathfinder off')), /no longer marked/);
+  await f.run('stop Pathfinder');
+  await f.run('spawn sonnet-5-5 name=Pathfinder');
+  assert.equal(f.registry.findAlive('Pathfinder')?.keepOpen, undefined);
+});
+
+test('keep: a stopped hand can be marked; who may do it follows creatorOnlyControls', async () => {
+  const f = fixture();
+  const e = f.prior();
+  assert.match(await said(f.run('keep scout', home, 2)), /^Only this hand's creator/);
+  assert.equal(e.keepOpen, undefined);
+  assert.match(await said(f.run('keep nobody')), /No hand matches/);
+  await f.run('keep scout', home, 9);
+  assert.equal(e.keepOpen, true);
+  assert.match(await said(f.run('keep scout off', home, 2)), /^Only this hand's creator/);
+  assert.equal(e.keepOpen, true);
+  const open = fixture({ creatorOnlyControls: false });
+  const any = open.prior();
+  await open.run('keep scout', home, 2);
+  assert.equal(any.keepOpen, true);
 });
 
 for (const status of ['alive', 'reaped', 'failed', 'cleanup', 'provisioning'] as const) test(`rename rejects another ${status} hand's current name, suffix and aliases`, async () => {

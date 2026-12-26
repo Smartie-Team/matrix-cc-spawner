@@ -95,6 +95,9 @@ export interface BotEntry {
    *  and the time of the last line of work its session log had by then. Gone
    *  once the hand makes progress or the turn ends. */
   stallNotice?: { at: string; work?: string };
+  /** Turns that ended on a model error up to this time in the session log were
+   *  told of in the home topic, or came before the watch did. */
+  turnErrorsSeen?: string;
   /** A dialog the session is blocked on (posted to the home topic). */
   pendingQuestion?: PendingQuestion;
   /** Snapshot only: no TUI is left open while waiting for a Zulip answer. */

@@ -285,7 +285,7 @@ test('a notice that could not be posted is tried again; 0 turns the watch off', 
   assert.equal(s.posts.length, 1);
   const off = await working('claude', 0);
   await off.pass(60 * MIN, claudeTool);
-  assert.deepEqual([off.posts.length, off.captures, off.reads.length], [0, 0, 0]);
+  assert.deepEqual([off.posts.length, off.captures], [0, 0]);
 });
 
 test('a resized terminal is no progress; a line of an unknown kind only delays the notice', async () => {

@@ -19,6 +19,9 @@
  *
  * Logs grow to hundreds of megabytes: at first sight the end of one is read,
  * after that only what was appended.
+ *
+ * The same lines tell of a turn that a model error ended (turn-error.ts). That
+ * has a notice of its own, one for each such turn, whatever `stallMs` is.
  */
 import { join } from 'node:path';
 import type { AgyRuntime } from './agy.js';
@@ -29,6 +32,7 @@ import { parseDialogPane } from './question.js';
 import type { BotEntry, Registry } from './registry.js';
 import type { Tmux } from './tmux.js';
 import type { TranscriptWatcher } from './transcript-watch.js';
+import { leftMenu, newFailureLog, readFailureLine, turnErrorNotice, zulipTime, type FailureLog, type TurnFailure } from './turn-error.js';
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} [progress] ${msg}`);
 
@@ -40,6 +44,8 @@ const FRESH_MS = 3000;
 const SLOW_CHECK_MS = 60_000;
 /** A rollout that was not found is looked for again after this long. */
 const ROLLOUT_RETRY_MS = 60_000;
+/** An error is told of once its turn has not gone on for this long. */
+const SETTLE_MS = 2000;
 
 type LogEngine = 'claude' | 'codex';
 type Json = Record<string, unknown>;
@@ -285,8 +291,6 @@ export function readWorkScreen(engine: LogEngine, screen: string): WorkScreen {
 
 // ── texts ──
 
-/** Zulip shows this in each reader's own time zone. */
-const zulipTime = (ms: number): string => `<time:${new Date(ms).toISOString().slice(0, 19)}Z>`;
 const minutes = (ms: number): string => (ms < 60_000 ? `${Math.floor(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min`);
 
 /**
@@ -312,6 +316,7 @@ export function stallNotice(s: { name: string; target: string; at: number; silen
 
 interface Track {
   turn: TurnLog;
+  failed: FailureLog;
   path?: string;
   /** When the rollout was last looked for in vain. */
   missedAt?: number;
@@ -339,6 +344,7 @@ export class ProgressWatch {
   /** Set for good by what start() returns. A check that was waiting then may
    *  still come back: it posts nothing and writes nothing to the registry. */
   private stopped = false;
+  private readonly began: number;
 
   constructor(private readonly d: {
     registry: Registry;
@@ -351,7 +357,9 @@ export class ProgressWatch {
     /** config.stallNoticeMs; 0 = off. */
     stallMs: number;
     now?: () => number;
-  }) {}
+  }) {
+    this.began = this.now();
+  }
 
   private now(): number {
     return (this.d.now ?? Date.now)();
@@ -363,7 +371,6 @@ export class ProgressWatch {
    * Returns what stops it, at once: it does not wait for checks under way.
    */
   start(everyMs: number): () => void {
-    if (this.d.stallMs <= 0) return () => {};
     const timer = setInterval(() => void this.sweep(), everyMs);
     return () => {
       this.stopped = true;
@@ -375,7 +382,7 @@ export class ProgressWatch {
    *  come back is left out, so a hanging one holds up no other hand and there
    *  is never more than one per hand. */
   async sweep(): Promise<void> {
-    if (this.d.stallMs <= 0 || this.stopped) return;
+    if (this.stopped) return;
     await Promise.all(this.d.registry.alive().map(async (entry) => {
       const began = this.busy.get(entry);
       if (began !== undefined) {
@@ -398,6 +405,7 @@ export class ProgressWatch {
   }
 
   private async checkAgy(entry: BotEntry): Promise<void> {
+    if (this.d.stallMs <= 0) return;
     const turn = this.d.agy?.turnInFlight(entry.tmuxSession);
     if (!turn || turn.cancelling) return;
     const silentMs = this.now() - turn.lastProgressAt;
@@ -408,7 +416,61 @@ export class ProgressWatch {
 
   private async checkLog(entry: BotEntry, engine: LogEngine): Promise<void> {
     let t = this.tracks.get(entry);
-    if (!t) this.tracks.set(entry, (t = { turn: newTurnLog(), atLeast: true }));
+    if (!t) this.tracks.set(entry, (t = { turn: newTurnLog(), failed: newFailureLog(), atLeast: true }));
+    try {
+      if (this.d.stallMs > 0) await this.checkStall(entry, engine, t);
+      else await this.readLog(entry, engine, t);
+    } finally {
+      await this.tellFailures(entry, engine, t);
+    }
+  }
+
+  /** Tell of each turn that ended on an error, once. What was told of is known
+   *  by the time of its line, which outlives a restart and a log that was cut.
+   *  A hand's first look sets that time: what failed before is not told of. */
+  private async tellFailures(entry: BotEntry, engine: LogEngine, t: Track): Promise<void> {
+    if (this.stopped) return;
+    if (entry.turnErrorsSeen === undefined) {
+      this.d.registry.update(entry, { turnErrorsSeen: new Date(Math.max(Date.parse(entry.spawnedAt) || 0, this.began)).toISOString() });
+    }
+    const { failures } = t.failed;
+    while (failures.length) {
+      const failure = failures[0];
+      const seen = entry.turnErrorsSeen!;
+      // Of what failed while the spawner was away, only how it stands now.
+      if (failure.at <= Date.parse(seen) || (failure.past && failure.at < this.began)) {
+        failures.shift();
+        continue;
+      }
+      if (!failure.past && this.now() - failure.at < SETTLE_MS) return;
+      const menu = failure.past ? undefined : await this.menuOf(entry);
+      if (this.stopped || !this.d.registry.alive().includes(entry)) return;
+      // Noted before it is posted: a spawner that ends in between does not repeat it.
+      this.d.registry.update(entry, { turnErrorsSeen: new Date(failure.at).toISOString() });
+      if (!(await this.postFailure(entry, engine, failure, menu))) {
+        if (!this.stopped) this.d.registry.update(entry, { turnErrorsSeen: seen });
+        return;
+      }
+      failures.shift();
+    }
+  }
+
+  private async menuOf(entry: BotEntry): Promise<ReturnType<typeof leftMenu>> {
+    try {
+      return leftMenu(entry, await this.d.tmux.capturePane(await this.d.watcher.handPane(entry)));
+    } catch (err) {
+      log(`${entry.personaName}: could not read its screen after an error (${(err as Error).message})`);
+      return undefined;
+    }
+  }
+
+  private async postFailure(entry: BotEntry, engine: LogEngine, failure: TurnFailure, menu: ReturnType<typeof leftMenu>): Promise<boolean> {
+    const content = turnErrorNotice({ name: entry.personaName, engine, target: this.d.registry.commandTarget(entry), failure, menu, now: this.now() });
+    log(`${entry.personaName}: ${content}`);
+    return (await this.d.notifier.postHome(entry, content)) !== undefined;
+  }
+
+  private async checkStall(entry: BotEntry, engine: LogEngine, t: Track): Promise<void> {
     if (!(await this.silent(entry, engine, t))) return;
     if (engine === 'claude' && (await this.subagentsWork(entry))) return this.restart(t);
     // The reads may have taken long, and commands went on meanwhile: the turn
@@ -490,6 +552,7 @@ export class ProgressWatch {
   private async readLog(entry: BotEntry, engine: LogEngine, t: Track): Promise<{ step: Step; first: boolean; at?: number }> {
     const lost = () => {
       t.turn = newTurnLog();
+      t.failed = newFailureLog();
       t.offset = t.workAt = undefined;
     };
     t.path ??= engine === 'claude' ? this.d.watcher.transcriptPath(entry.sessionId, entry.workDir) : await this.findRollout(entry, t);
@@ -525,6 +588,7 @@ export class ProgressWatch {
       const time = Date.parse(String(line.timestamp));
       // A turn of an earlier launch went with that launch's process.
       if (time < launched) continue;
+      if (Number.isFinite(time)) readFailureLine(engine, t.failed, line, time);
       const s = readLogLine(engine, t.turn, line);
       if (s === 'work') {
         if (Number.isFinite(time)) t.workAt = time;

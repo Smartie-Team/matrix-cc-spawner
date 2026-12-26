@@ -18,8 +18,8 @@ const log = (msg: string) => console.log(`${new Date().toISOString()} [notify] $
 export const MESSAGE_BUDGET = 9500;
 
 export interface Notifier {
-  /** Post in a hand's home room. Returns the post's server time (ms). */
-  postHome(entry: Pick<BotEntry, 'roomId' | 'roomName'>, content: string): Promise<number | undefined>;
+  /** Post in a hand's home: the thread it was spawned in, else its room. Returns the post's server time (ms). */
+  postHome(entry: Pick<BotEntry, 'roomId' | 'roomName' | 'threadId'>, content: string): Promise<number | undefined>;
   /** Reply where a command came from (in its thread, if it had one). */
   reply(where: Where, content: string, mentions?: string[]): Promise<void>;
   /** A direct chat with these people (created on first use). */
@@ -89,12 +89,12 @@ export class MatrixNotifier implements Notifier {
     return first;
   }
 
-  async postHome(entry: Pick<BotEntry, 'roomId' | 'roomName'>, content: string): Promise<number | undefined> {
-    return this.post(entry.roomId, content);
+  async postHome(entry: Pick<BotEntry, 'roomId' | 'roomName' | 'threadId'>, content: string): Promise<number | undefined> {
+    return this.post(entry.roomId, content, entry.threadId);
   }
 
   async reply(where: Where, content: string, mentions?: string[]): Promise<void> {
-    await this.post(where.roomId, content, where.kind === 'room' ? where.threadId : undefined, mentions);
+    await this.post(where.roomId, content, where.threadId, mentions);
   }
 
   async dm(userIds: string[], content: string): Promise<void> {

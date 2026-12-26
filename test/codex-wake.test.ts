@@ -48,11 +48,11 @@ test('addressed: only the home room, never itself, edits, undecryptable, or a st
 
 test('a mention is queued with its sender, room, thread and message id; another hand mentioning counts', async () => {
   const f = fixture();
-  f.wake.onMessage(message(5, true, { body: 'what is 6*7?', threadId: '$root' }));
+  f.wake.onMessage(message(5, true, { body: 'what is 6*7?', threadId: '$root', threadName: 'Sums' }));
   f.wake.onMessage(message(6, true, { sender: '@cc-alpha:test', senderName: 'CC opus-5-5 alpha', body: 'and you?' }));
   await f.wake.drain();
   assert.deepEqual(f.queued, [
-    'From Tester (@tester:test) in "home" (!home:test, thread $root), message $m5:\nwhat is 6*7?',
+    'From Tester (@tester:test) in "home" (!home:test, thread $root "Sums"; answer there: thread_id "$root"), message $m5:\nwhat is 6*7?',
     'From CC opus-5-5 alpha (@cc-alpha:test) in "home" (!home:test), message $m6:\nand you?',
   ]);
 });

@@ -112,7 +112,8 @@ export function renderBridgeConfig(cfg: SpawnerConfig, roomId: string, p: HandPa
         transport: {
           command: cfg.matrixMcpBin,
           args: ['serve'],
-          env: matrixEnv(cfg, p),
+          // Only the home room and its threads (a channel each), direct chats, and rooms the hand opens itself.
+          env: { ...matrixEnv(cfg, p), MATRIX_MCPL_ONLY_ROOMS: roomId },
         },
         grant: HAND_GRANT,
         enableFeatureSets: ['*'],
@@ -120,7 +121,8 @@ export function renderBridgeConfig(cfg: SpawnerConfig, roomId: string, p: HandPa
         reconnect: true,
         wake: HAND_WAKE_POLICY,
         openChannels: [roomChannelId(roomId)],
-        openChannelsOnly: true,
+        // Not openChannelsOnly: it admits exact ids only, so it would drop the home room's threads,
+        // whose channels do not exist yet. MATRIX_MCPL_ONLY_ROOMS keeps the other rooms out instead.
         dmAllowlist: handDmAllowlist(cfg),
       },
     },
@@ -134,6 +136,9 @@ export interface SeedContext {
   roomName: string;
   roomId: string;
   realm: string;
+  /** The thread it was spawned in: it says hi there. */
+  threadId?: string;
+  threadName?: string;
   /** It starts as a fork of this earlier conversation (`spawn … from=`). */
   forkedFrom?: string;
 }
@@ -146,6 +151,17 @@ function forkNote(ctx: SeedContext): string {
     : '';
 }
 
+const THREAD_HOWTO =
+  'Each thread is a channel of its own (matrix:<room>/thread:<root>). Answer in the thread a message came from: pass its root as `thread_id`, ' +
+  'or `thread_id: "main"` for the main timeline.';
+
+/** Where the hand was spawned (or revived) from, when that was a thread. */
+function threadNote(ctx: SeedContext, hi: string): string {
+  if (!ctx.threadId) return '';
+  return ` You were called from the thread ${ctx.threadName ? `"${ctx.threadName}" ` : ''}there (thread_id "${ctx.threadId}"): ` +
+    `read it with matrix_read_thread and ${hi} in it, not in the main timeline.`;
+}
+
 const MENTION_HOWTO = (ctx: SeedContext) =>
   `To address someone — a person or another hand — put their Matrix id (like ${ctx.userId}) in the text and pass it in \`mentions\` too; ` +
   `that is what notifies them, and what wakes another hand. A name in plain text wakes nobody.`;
@@ -155,9 +171,9 @@ export function buildSeedPrompt(ctx: SeedContext): string {
   return `${forkNote(ctx)}You're connected to Matrix (${ctx.realm}) as ${ctx.personaName} (${ctx.userId}), through the matrix MCP tools \
 (matrix__matrix_*) and the MCPL channels they bring. Your home is the room "${ctx.roomName}" (${ctx.roomId}, channel \
 matrix:${ctx.roomId}). Mentions of you (and direct chats from the people who run the spawner) wake you; other traffic \
-in your home reaches you as context on your next wake. Reply with matrix__matrix_send_message (room_id "${ctx.roomId}"; \
-thread_id when you answer inside a thread). ${MENTION_HOWTO(ctx)} Don't answer other agents just to acknowledge them. \
-Have a look at the recent backscroll (matrix__matrix_read_room_recent) and say hi when you're ready.
+in your home reaches you as context on your next wake. Reply with matrix__matrix_send_message (room_id "${ctx.roomId}"). \
+${THREAD_HOWTO} ${MENTION_HOWTO(ctx)} Don't answer other agents just to acknowledge them. \
+Have a look at the recent backscroll (matrix__matrix_read_room_recent) and say hi when you're ready.${threadNote(ctx, 'say hi')}
 `;
 }
 
@@ -165,7 +181,7 @@ Have a look at the recent backscroll (matrix__matrix_read_room_recent) and say h
 export function buildResumePrompt(ctx: SeedContext & { awaySince?: string }): string {
   return `You're back, and this is the same session you left — your earlier context is intact.${ctx.awaySince ? ` You were stopped ${ctx.awaySince}.` : ''} \
 The room has carried on without you, so catch up on the recent backscroll in "${ctx.roomName}" (${ctx.roomId}) \
-before you say anything. Reply there with matrix__matrix_send_message (room_id "${ctx.roomId}"). ${MENTION_HOWTO(ctx)}
+before you say anything. Reply there with matrix__matrix_send_message (room_id "${ctx.roomId}"). ${THREAD_HOWTO} ${MENTION_HOWTO(ctx)}${threadNote(ctx, 'answer')}
 `;
 }
 
@@ -193,8 +209,8 @@ export function buildCodexPrompt(ctx: SeedContext, through: number, resume: bool
 Your home is the room "${ctx.roomName}" (${ctx.roomId}). Reply with the Matrix MCP tool matrix_send_message (room_id "${ctx.roomId}").
 Catch-up boundary: messages sent at or before ${boundary}. Read recent home-room backscroll (matrix_read_room_recent) only through this boundary.
 Answer only still-unanswered mentions addressed to you within that boundary; do not repeat answers already in your earlier conversation or backscroll. Messages already delivered in your earlier conversation are not new requests: finish any pending work there rather than admitting them again from backscroll.
-${MENTION_HOWTO(ctx)} When answering a message, mention its sender that way so they are notified.
+${THREAD_HOWTO} ${MENTION_HOWTO(ctx)} When answering a message, mention its sender that way so they are notified.
 Messages after the boundary belong exclusively to the spawner's wake queue, including messages you see in tool results during catch-up. Do not answer those from backscroll; wait for their queued delivery.
-Only home-room mentions wake you. Other backscroll is context, not a request to answer. ${resume ? '' : 'Say hi when ready.'}
+Only home-room mentions wake you. Other backscroll is context, not a request to answer. ${resume ? '' : 'Say hi when ready.'}${threadNote(ctx, resume ? 'answer' : 'say hi')}
 `;
 }

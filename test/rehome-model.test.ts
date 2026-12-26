@@ -137,6 +137,25 @@ for (const where of [elsewhere, renamedRoom]) for (const model of ['sonnet-5-5',
   assert.equal(f.registry.all().length, 1); assert.equal(e.roomId, '!old:test');
 });
 
+test('a hand called from a thread keeps it for its notices, until it is revived from elsewhere', async () => {
+  const f = fixture();
+  const inThread = { ...home, threadId: '$root', threadName: 'Router audit' };
+  await f.run('spawn sonnet-5-5 name=scout', inThread);
+  const seed = () => readFileSync(f.registry.alive()[0].seedFile, 'utf8');
+  assert.equal(f.registry.alive()[0].threadId, '$root');
+  assert.match(seed(), /called from the thread "Router audit" there \(thread_id "\$root"\)/);
+  const persisted = new Registry(join(f.dir, 'registry.json')); persisted.load();
+  assert.equal(persisted.alive()[0].threadId, '$root');
+  await f.run('stop scout', home);
+  f.state.failLaunch = true;
+  await f.run('spawn sonnet-5-5 name=scout', home);
+  assert.equal(f.registry.all().at(-1)!.threadId, '$root', 'a failed revival leaves it where it was');
+  f.state.failLaunch = false;
+  await f.run('spawn sonnet-5-5 name=scout', home);
+  assert.equal(f.registry.alive()[0].threadId, undefined, 'revived from the main timeline');
+  assert.doesNotMatch(seed(), /called from the thread/);
+});
+
 test('noncreator may still revive unchanged home/model; creator not transferred', async () => {
   const f = fixture(); f.prior();
   assert.match((await f.run('spawn sonnet-5-5 name=scout', home, 2)).content, /Revived/);

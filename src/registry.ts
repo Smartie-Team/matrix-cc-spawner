@@ -39,6 +39,8 @@ export interface BotEntry {
    *  what the room was called then (for lists and messages). */
   roomName: string;
   roomId: string;
+  /** The thread it was spawned (or last revived) from: notices about it go there. Absent: the main timeline. */
+  threadId?: string;
   /** Per-hand files: Matrix credentials and E2EE store, bridge config, seed. */
   handDir: string;
   /** True only after writing files into a directory exclusively created by us. */

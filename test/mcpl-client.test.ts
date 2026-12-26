@@ -51,9 +51,9 @@ test('parseIncoming reads the raw metadata; reactions and deletions are not mess
   const m = parseIncoming({
     channelId: 'matrix:!r:test', messageId: '$1', author: { id: '@mk:test', name: 'mk' }, timestamp: '2026-12-01T00:00:00Z', tags: [],
     content: [{ type: 'text', text: 'x' }],
-    metadata: { roomId: '!r:test', senderId: '@mk:test', isPrivate: true, body: 'list', formattedBody: '<b>list</b>', mentionedUserIds: ['@a:test', 7], timestampMs: 42, threadId: '$t', editOf: '$o' },
+    metadata: { roomId: '!r:test', senderId: '@mk:test', isPrivate: true, body: 'list', formattedBody: '<b>list</b>', mentionedUserIds: ['@a:test', 7], timestampMs: 42, threadId: '$t', threadName: 'Sums', editOf: '$o' },
   })!;
-  assert.deepEqual([m.body, m.formattedBody, m.mentionedUserIds, m.timestampMs, m.isPrivate, m.threadId, m.editOf, m.senderName], ['list', '<b>list</b>', ['@a:test'], 42, true, '$t', '$o', 'mk']);
+  assert.deepEqual([m.body, m.formattedBody, m.mentionedUserIds, m.timestampMs, m.isPrivate, m.threadId, m.threadName, m.editOf, m.senderName], ['list', '<b>list</b>', ['@a:test'], 42, true, '$t', 'Sums', '$o', 'mk']);
   // Without intentional mentions the field stays undefined (legacy clients); without timestampMs the ISO time is used.
   const legacy = parseIncoming({ messageId: '$2', timestamp: '2026-12-01T00:00:01.000Z', metadata: { roomId: '!r:test', senderId: '@mk:test', body: 'hi' } })!;
   assert.equal(legacy.mentionedUserIds, undefined);
@@ -130,6 +130,9 @@ test('notifier: posts carry no mentions unless asked; the first post\'s server t
   assert.deepEqual([s.sent[2].roomId, s.sent[2].opts?.threadId], ['!d:test', undefined]);
   await n.dm(['@mk:test'], 'private');
   assert.equal(s.sent[3].roomId, '!dm-@mk:test');
+  await n.postHome({ roomId: '!r:test', roomName: 'r', threadId: '$t' }, 'notice');
+  await n.reply({ kind: 'dm', roomId: '!d:test', userIds: ['@mk:test'], threadId: '$d' }, 'x');
+  assert.deepEqual(s.sent.slice(4).map((m) => m.opts?.threadId), ['$t', '$d'], 'a thread is answered in the thread');
 });
 
 test('notifier: long content is split; a failed chunk stops the post and reports it unposted', async () => {

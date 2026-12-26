@@ -347,6 +347,7 @@ export class SpawnerActions {
       tmuxSession: shortName,
       roomName: prior?.roomName ?? where.roomName,
       roomId: prior?.roomId ?? where.roomId,
+      threadId: prior ? prior.threadId : where.threadId,
       handDir: paths.dir,
       handDirReady: false,
       workDir,
@@ -368,7 +369,7 @@ export class SpawnerActions {
     registry.add(entry);
 
     // Destination is staged: failed revivals must still resolve at the old home.
-    const destination = { roomName: where.roomName, roomId: where.roomId };
+    const destination = { roomName: where.roomName, roomId: where.roomId, threadId: where.threadId };
     const displayName = matrixDisplayName({ personaName, suffix: entry.suffix, friendlyName: entry.friendlyName, engine, model: cmd.model });
     const savedFiles = new Map<string, Buffer | undefined>();
     let filesTouched = false;
@@ -417,6 +418,7 @@ export class SpawnerActions {
 
       const seedCtx = {
         personaName: displayName, userId: bot.userId, roomName: where.roomName, roomId: where.roomId, realm: this.d.realm,
+        ...(where.threadId ? { threadId: where.threadId, threadName: where.threadName } : {}),
         ...(fork ? { forkedFrom: `${fork.engine === 'codex' ? 'Codex' : 'Claude Code'} session ${fork.id}` } : {}),
       };
       let seed = canResume

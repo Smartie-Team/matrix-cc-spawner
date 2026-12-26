@@ -29,7 +29,9 @@ test('the bridge runs the hand\'s own matrix-mcp, with its own config, store and
   assert.ok(!JSON.stringify(bridge).includes('token'));
   assert.deepEqual(server.openChannels, [roomChannelId(ROOM)]);
   assert.equal(roomChannelId(ROOM), 'matrix:!home:test');
-  assert.equal(server.openChannelsOnly, true);
+  // Threads are channels of their own, unknown in advance: matrix-mcp filters by room, not the bridge by exact id.
+  assert.equal(server.openChannelsOnly, undefined);
+  assert.equal(env.MATRIX_MCPL_ONLY_ROOMS, ROOM);
   assert.equal(server.reconnect, true);
   assert.deepEqual(server.grant, HAND_GRANT);
 });
@@ -84,6 +86,18 @@ test('seeds name the hand, its home room and how to address someone', () => {
   }
   assert.match(buildSeedPrompt(ctx), /CC opus-5-5 scout \(@cc-scout:test\)/);
   assert.match(buildResumePrompt({ ...ctx, awaySince: '(reaped-idle)' }), /You were stopped \(reaped-idle\)/);
+});
+
+test('a hand called from a thread is told to answer there, and how threads are addressed', () => {
+  const inThread = { ...ctx, threadId: '$root', threadName: 'Router audit' };
+  for (const seed of [buildSeedPrompt(inThread), buildResumePrompt(inThread), buildCodexPrompt(inThread, 0, false), buildCodexPrompt(inThread, 0, true)]) {
+    assert.match(seed, /called from the thread "Router audit" there \(thread_id "\$root"\)/);
+    assert.match(seed, /not in the main timeline/);
+  }
+  for (const seed of [buildSeedPrompt(ctx), buildResumePrompt(ctx), buildCodexPrompt(ctx, 0, false)]) {
+    assert.doesNotMatch(seed, /called from the thread/);
+    assert.match(seed, /pass its root as `thread_id`, or `thread_id: "main"`/);
+  }
 });
 
 test('the Codex prompt gives the catch-up boundary as server time', () => {

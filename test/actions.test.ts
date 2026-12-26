@@ -96,7 +96,9 @@ test('spawn provisions a Matrix user, writes its files and starts claude', async
   const bridge = JSON.parse(readFileSync(join(handDir, 'mcpl-bridge.json'), 'utf8'));
   const m = bridge.servers.matrix;
   assert.deepEqual(m.openChannels, ['matrix:!home:test']);
-  assert.equal(m.openChannelsOnly, true);
+  assert.equal(m.openChannelsOnly, undefined);
+  assert.equal(m.transport.env.MATRIX_MCPL_ONLY_ROOMS, '!home:test');
+  assert.equal(e.threadId, undefined);
   assert.equal(m.reconnect, true);
   assert.deepEqual(m.dmAllowlist, ['@tester:test']);
   // matrix-mcp's matrix.messaging uses: all granted, or the bridge disables the set and the hand goes deaf.

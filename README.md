@@ -55,9 +55,9 @@ change renames every post and prompt).
   people in `allowedUsers` (and agents in `allowedResidents`) may command the spawner.
 - **Bots may talk to each other** (Claude and Codex), and the spawner answers bots too (the upstream loop guard is
   off; `ignoreAgentChatter: true` turns it back on). Safety cap: after `botChainLimit` (default 30) consecutive bot
-  messages in a room with no person writing, the bots go quiet there — each bot's matrix-mcp stops waking on bot
+  messages in a thread (or in a room's main timeline) with no person writing, the bots go quiet there — each bot's matrix-mcp stops waking on bot
   messages, the spawner queues no Codex wake and runs no bot command, and posts one line asking a person to
-  continue. The next message from a person resets it.
+  continue. The next message from a person there resets it. A new thread starts from the main timeline's count.
 
 ## How many bots
 
@@ -83,6 +83,12 @@ symlink out, is refused; the engine must match.
 
 - **Home** is the room it was spawned in. `spawn <model> name=<hand>` in another room revives
   it there (rehome), keeping its user, workspace and conversation.
+- **Threads**: the spawner answers a command in the thread it was given in. A hand spawned or
+  revived from a thread introduces itself there, and notices about it go there. Each thread of the
+  home room is a channel of its own for the hand, which answers in the thread it was asked in.
+  Its matrix-mcp admits only the home room, its threads, direct chats and rooms the hand opens
+  (`MATRIX_MCPL_ONLY_ROOMS`); the bridge's `openChannelsOnly` could not, because it needs every
+  channel listed in advance.
 - **Hands can mention each other**: a message with another hand's Matrix id in its text and in
   `m.mentions` wakes it. The first prompt tells every bot how.
 - Hands join only the rooms they are spawned into, plus invitations from the people and agents
@@ -140,7 +146,7 @@ See [deploy/config.example.json](deploy/config.example.json). The appservice fil
 | `allowedUsers` / `allowedResidents` | people / agents (Matrix ids) who may drive it; `botUsers` (regex) says who is an agent; hands never may |
 | `ownerUserId`, `adminUserIds`, `creatorOnlyControls` | as upstream, with Matrix ids |
 | `handPrefix`, `spawnerLocalpart` | the appservice namespace and the spawner's user in it |
-| `matrixMcpBin` | `matrix-mcp` (≥ the commit with `MATRIX_MCPL_RAW_CONTENT` and `MATRIX_MCP_TOOLS`) |
+| `matrixMcpBin` | `matrix-mcp` (≥ the commit with `MATRIX_MCPL_ONLY_ROOMS`: with an older one a hand would hear every room it is in) |
 | `bridgePluginDir`, `bridgePlugin` | the bridge for `--plugin-dir` (id `mcpl-bridge@inline`) |
 | `claudeConfigDir`, `agentsEnvFile`, `handMemoryMax`, `maxSessions`, `memoryHeadroom` | see above |
 | `botChainLimit`, `ignoreAgentChatter` | bot-to-bot cap (default 30; 0 = none) and the upstream loop guard (default off) |

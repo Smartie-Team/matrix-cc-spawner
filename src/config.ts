@@ -9,9 +9,9 @@
  * concrete to fill in. Secrets never live here: the appservice token is
  * referenced by path.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, totalmem } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export interface SpawnerConfig {
   /** JSON file {homeserver, server_name, as_token} of the `hands` appservice
@@ -59,7 +59,7 @@ export interface SpawnerConfig {
   /** Answer no bot that mentions the spawner without a command (the upstream loop guard).
    *  Default false (owner, 2.12): bots may talk to the spawner and each other; botChainLimit caps it. */
   ignoreAgentChatter?: boolean;
-  /** Reap a hand after this long without a PUBLIC Matrix message (default 24h). */
+  /** Reap a hand after this long without a PUBLIC Matrix message or work in its session log (default 24h). */
   inactivityMs: number;
   /** Reaper sweep interval (default 10 min). */
   reapIntervalMs: number;
@@ -103,6 +103,28 @@ export interface SpawnerConfig {
   /** Codex hands on this host (default true). false: `spawn gpt-*` / `engine=codex` / Codex forks are
    *  refused with a clear message — e.g. while the host has no Codex credentials of its own. */
   codexEnabled?: boolean;
+  /** Antigravity CLI (`agy`) for `ag-` hands, absolute path as the agents user sees it (default `agy`). */
+  agyBin?: string;
+  /** HOME (and XDG dirs) agy runs with — where its login lives. Must be
+   *  outside `agentsHome`, readable by the agents user; the login is never
+   *  copied into the hands' HOME. Unset ⇒ agy hands cannot start. */
+  agyHome?: string;
+  /** agy permissions. `allow` (default, YOLO like codex/claude hands):
+   *  `agy acp --dangerously-skip-permissions`, and any request agy still sends
+   *  is answered allow_once. `deny`: launched without the flag, requests are
+   *  answered reject_once. Every answer is logged. */
+  agyPermission?: 'allow' | 'deny';
+  /** Per-turn idle-progress timeout for agy hands (ms): no ACP event for this
+   *  long, and no tool call running, ⇒ session/cancel and a notice (a turn
+   *  agy does not end after it degrades the hand). Default 600000 (10 min);
+   *  0 disables. */
+  agyTurnIdleMs?: number;
+  /** Optional hard cap on one agy turn (ms), tool calls included; same handling. Default off (0/unset). */
+  agyTurnMaxMs?: number;
+  /** A hand in the middle of a turn that shows no progress for this long (ms)
+   *  gets one notice in its home; nothing is cancelled. Default 300000
+   *  (5 min); 0 = off. */
+  stallNoticeMs?: number;
   /** node binary for the spawner's helper scripts run as the agents user. */
   nodeBin: string;
   /** matrix-mcp executable (`matrix-mcp serve`): the spawner's own Matrix
@@ -143,6 +165,8 @@ export interface SpawnerConfig {
   handDmAllowlist?: string[];
 }
 
+export const STALL_NOTICE_DEFAULT_MS = 5 * 60_000;
+
 const HOME = homedir();
 export const STATE_DIR = process.env.CC_SPAWNER_STATE_DIR ?? join(HOME, '.mxspawner');
 export const REGISTRY_PATH = join(STATE_DIR, 'registry.json');
@@ -165,6 +189,7 @@ const DEFAULTS: SpawnerConfig = {
   inactivityMs: 24 * 60 * 60 * 1000,
   reapIntervalMs: 10 * 60 * 1000,
   watchIntervalMs: 20 * 1000,
+  stallNoticeMs: STALL_NOTICE_DEFAULT_MS,
   paneRows: 50,
   paneMaxRows: 1000,
   projectDir: join(HOME, 'workspace'),
@@ -210,6 +235,9 @@ export function validateConfig(cfg: SpawnerConfig): SpawnerConfig {
   if (!Number.isInteger(cfg.maxSessions) || cfg.maxSessions < 1) throw new Error('maxSessions must be a positive whole number or "auto"');
   if (cfg.memoryHeadroom !== undefined && !/^\d+(\.\d+)?[KMGT]?$/.test(cfg.memoryHeadroom)) throw new Error('memoryHeadroom must be a size such as 2G');
   if (cfg.botChainLimit !== undefined && (!Number.isInteger(cfg.botChainLimit) || cfg.botChainLimit < 0)) throw new Error('botChainLimit must be a whole number (0 = no cap)');
+
+  const stall = cfg.stallNoticeMs;
+  if (typeof stall !== 'number' || !Number.isSafeInteger(stall) || stall < 0) throw new Error('stallNoticeMs must be a whole number of milliseconds (0 = off)');
 
   const cells = (key: 'paneRows' | 'paneCols' | 'paneMaxRows', min: number, max: number): void => {
     const n = cfg[key];
@@ -303,4 +331,56 @@ export function hostMemoryBytes(meminfo?: string): number {
 export function deriveMaxSessions(memoryBytes: number, cpus: number, handMemoryMax = '4G', headroom = '2G'): number {
   const perHand = parseSize(/^\d+(\.\d+)?[KMGT]?$/.test(handMemoryMax) ? handMemoryMax : '4G');
   return Math.max(1, Math.min(cpus, Math.floor((memoryBytes - parseSize(headroom)) / perHand)));
+}
+
+/**
+ * Canonical form of a path that may not exist yet: realpath of the deepest
+ * existing ancestor (symlinks resolved), plus the remaining components.
+ * Anything other than "does not exist" (e.g. EACCES) fails closed.
+ */
+function canonicalPath(p: string): string {
+  const missing: string[] = [];
+  let cur = resolve(p);
+  for (;;) {
+    try {
+      return join(realpathSync(cur), ...missing.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw new Error(`cannot verify where ${p} resolves (${code ?? (err as Error).message})`);
+      const parent = dirname(cur);
+      if (parent === cur) return join(cur, ...missing.reverse());
+      missing.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/** `child` is `parent` or below it, compared component by component. */
+function within(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+}
+
+/**
+ * agy's login HOME must stay apart from the hands' HOME (never inside it).
+ * Checked on both the spelled and the canonical (symlink-resolved) paths, so
+ * neither an in-tree name like `..agy` nor a symlink pointing into
+ * agentsHome passes. Re-checked at every agy launch.
+ */
+export function validateAgyConfig(cfg: Pick<SpawnerConfig, 'agyHome' | 'agentsHome' | 'agyPermission' | 'agyTurnIdleMs' | 'agyTurnMaxMs'>): void {
+  if (cfg.agyPermission !== undefined && cfg.agyPermission !== 'allow' && cfg.agyPermission !== 'deny') {
+    throw new Error('agyPermission must be "allow" or "deny"');
+  }
+  for (const key of ['agyTurnIdleMs', 'agyTurnMaxMs'] as const) {
+    const v = cfg[key];
+    if (v !== undefined && (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0)) throw new Error(`${key} must be a whole number of milliseconds (0 = off)`);
+  }
+  if (cfg.agyHome === undefined) return;
+  if (typeof cfg.agyHome !== 'string' || !isAbsolute(cfg.agyHome)) throw new Error('agyHome must be an absolute path');
+  const refuse = () => new Error('agyHome must be outside agentsHome (symlinks resolved): the agy login is never placed in the hands\' HOME');
+  // As spelled first (no filesystem access needed to refuse), then canonical.
+  if (within(resolve(cfg.agentsHome), resolve(cfg.agyHome))) throw refuse();
+  const homes = [resolve(cfg.agentsHome), canonicalPath(cfg.agentsHome)];
+  const agy = [resolve(cfg.agyHome), canonicalPath(cfg.agyHome)];
+  if (homes.some((h) => agy.some((g) => within(h, g)))) throw refuse();
 }

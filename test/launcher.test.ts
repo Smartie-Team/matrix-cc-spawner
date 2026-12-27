@@ -48,8 +48,8 @@ integrationTest('launch line: env file sourced, headers set, effort env cleared,
     bridgeConfig: join(dir, 'bridge.json'),
     seedFile: seed,
     spawnedBy: "Tess O'Tester",
-    streamName: 'cc-hands',
-    topic: 't',
+    roomId: '!home:test',
+    roomName: 'cc-hands',
   });
   assert.deepEqual(r, {});
   const run = await waitFor(join(dir, 'run-sess-1.json'));
@@ -82,7 +82,7 @@ integrationTest('the API-key screen is answered with its Yes option', async () =
   try {
     const r = await new ClaudeLauncher(c, t).launch({
       personaName: 'p', model: 'claude-opus-5-5', sessionId: 's2', resume: true, tmuxSession: 'cc-test-2',
-      bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', streamName: 's', topic: 't',
+      bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', roomId: '!home:test', roomName: 's',
     });
     assert.deepEqual(r, {});
     assert.equal(readFileSync(join(d, 'keys'), 'utf8').trim(), 'picked=1');
@@ -117,7 +117,7 @@ integrationTest("a launch forgets the bridge's cached connection failure, and on
   try {
     await new ClaudeLauncher(c, t).launch({
       personaName: 'p', model: 'claude-opus-5-5', sessionId: 's-cache', resume: false, tmuxSession: 'cc-test-cache',
-      bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', streamName: 's', topic: 't',
+      bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', roomId: '!home:test', roomName: 's',
     });
     assert.deepEqual(JSON.parse(readFileSync(cache, 'utf8')), { 'other-server': { timestamp: 2 } });
   } finally {
@@ -136,7 +136,7 @@ integrationTest('a missing or broken failure cache never stops a launch', async 
   try {
     const r = await new ClaudeLauncher(c, t).launch({
       personaName: 'p', model: 'claude-opus-5-5', sessionId: 's-cache2', resume: false, tmuxSession: 'cc-test-cache2',
-      bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', streamName: 's', topic: 't',
+      bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', roomId: '!home:test', roomName: 's',
     });
     assert.deepEqual(r, {});
   } finally {
@@ -160,7 +160,7 @@ integrationTest('the arrow-style API-key screen is answered Up, Enter', async ()
   try {
     const r = await new ClaudeLauncher(c, t).launch({
       personaName: 'p', model: 'claude-opus-5-5', sessionId: 's2a', resume: false, tmuxSession: 'cc-test-2a',
-      bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', streamName: 's', topic: 't',
+      bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', roomId: '!home:test', roomName: 's',
     });
     assert.deepEqual(r, {});
     assert.match(readFileSync(join(d, 'keys'), 'utf8'), /033 \[ A/);
@@ -177,7 +177,7 @@ integrationTest('first-run consent screens abort with an operator instruction', 
     await assert.rejects(
       new ClaudeLauncher(c, t).launch({
         personaName: 'p', model: 'claude-opus-5-5', sessionId: 's3', resume: false, tmuxSession: 'cc-test-3',
-        bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', streamName: 's', topic: 't',
+        bridgeConfig: join(d, 'b.json'), seedFile: seedIn(d), spawnedBy: 'x', roomId: '!home:test', roomName: 's',
       }),
       /one-time .*consent/,
     );
@@ -194,7 +194,7 @@ test('tmux 3.2a: "no current target" (server up, no sessions) means absent', () 
 integrationTest('a hand starts in a terminal of the configured size, and tmux resizes it on request', async () => {
   const launch = (c: typeof cfg, name: string) => new ClaudeLauncher(c, tmux).launch({
     personaName: name, model: 'claude-opus-5-5', sessionId: `sess-${name}`, resume: false, tmuxSession: name,
-    bridgeConfig: join(dir, 'bridge.json'), seedFile: seedIn(dir), spawnedBy: 'Tester', streamName: 'cc-hands', topic: 't',
+    bridgeConfig: join(dir, 'bridge.json'), seedFile: seedIn(dir), spawnedBy: 'Tester', roomId: '!home:test', roomName: 'cc-hands',
   });
   await launch(cfg, 'cc-size-default');
   assert.deepEqual(await tmux.paneSize('cc-size-default'), { cols: 80, rows: 50, windowRows: 50, panes: 1 });
@@ -333,7 +333,7 @@ integrationTest("a hand as the launcher starts it is found by its conversation i
       const name = resume ? 'cc-own-resumed' : 'cc-own-new';
       await new ClaudeLauncher(c, t).launch({
         personaName: 'Own', model: 'claude-opus-5-5', effort: 'high', sessionId: id, resume, tmuxSession: name,
-        bridgeConfig: join(d, 'bridge.json'), seedFile: seed, spawnedBy: 'Tester', streamName: 'cc-hands', topic: "it's a topic",
+        bridgeConfig: join(d, 'bridge.json'), seedFile: seed, spawnedBy: 'Tester', roomId: '!home:test', roomName: "it's a room",
       });
       const hand = await raw('display-message', '-p', '-t', `=${name}:`, '#{pane_id}');
       const entry = { sessionId: id, tmuxSession: name };

@@ -11,9 +11,10 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { SpawnerActions } from './actions.js';
+import { AGY_FAILURE, AgyRuntime } from './agy.js';
 import { queueCodex } from './codex.js';
 import { CodexWake } from './codex-wake.js';
-import { handInviteFrom, loadConfig, REGISTRY_PATH, STATE_DIR, type SpawnerConfig } from './config.js';
+import { handInviteFrom, loadConfig, REGISTRY_PATH, STALL_NOTICE_DEFAULT_MS, STATE_DIR, type SpawnerConfig } from './config.js';
 import { MatrixControl } from './control.js';
 import { makeHost } from './host.js';
 import { ClaudeLauncher } from './launcher.js';
@@ -21,6 +22,7 @@ import { loadAppservice, MatrixApi, type DeviceCreds } from './matrix.js';
 import { McplLink, type McplChildSpec } from './mcpl-client.js';
 import { matrixDisplayName } from './names.js';
 import { MatrixNotifier, type MatrixSender } from './notifier.js';
+import { ProgressWatch } from './progress.js';
 import { Provisioner } from './provision.js';
 import { Reaper } from './reaper.js';
 import { Registry } from './registry.js';
@@ -124,7 +126,12 @@ async function main(): Promise<void> {
 
   let control: MatrixControl | undefined;
   let codexWake: CodexWake | undefined;
-  const link = new McplLink(spawnerChild(config, STATE_DIR), (messages) => control?.onIncoming(messages));
+  let agy: AgyRuntime | undefined;
+  const link = new McplLink(spawnerChild(config, STATE_DIR), (messages) => {
+    // Every post counts as an agy hand's answer, also past the bot-to-bot cap (which stops wakes only).
+    for (const m of messages) agy?.onMessage(m);
+    control?.onIncoming(messages);
+  });
   const sender: MatrixSender = {
     async send(roomId, body, opts = {}) {
       const r = await link.callTool('matrix_send_message', {
@@ -152,8 +159,15 @@ async function main(): Promise<void> {
     () => control?.name ?? config.spawnerDisplayName,
     { rows: config.paneRows, maxRows: config.paneMaxRows },
   );
-  const reaper = new Reaper(registry, tmux, notifier, config, (e) => provisioner.lastPostOf(e.botUserId));
+  const agyHands = agy = new AgyRuntime({ cfg: config, registry, notifier, host });
+  const progress = new ProgressWatch({
+    registry, host, tmux, notifier, watcher, agy: agyHands, agentsHome: config.agentsHome, stallMs: config.stallNoticeMs ?? STALL_NOTICE_DEFAULT_MS,
+  });
+  const reaper = new Reaper(registry, tmux, notifier, config, (e) => provisioner.lastPostOf(e.botUserId), (e, ms) => progress.worked(e, ms), agyHands);
   codexWake = new CodexWake(registry, notifier, (e) => matrixDisplayName(e), (e, text) => queueCodex(host, config, e.sessionId, text));
+  // agy hands: same addressing predicate and queue bound; a wake is one ACP turn.
+  const agyWake = new CodexWake(registry, notifier, (e) => matrixDisplayName(e), (e, text) => agyHands.prompt(e, text),
+    undefined, undefined, 'agy', AGY_FAILURE);
   const actions = new SpawnerActions({
     config,
     registry,
@@ -173,6 +187,8 @@ async function main(): Promise<void> {
       const r = await link.callTool('matrix_share_room_history', { room_id: roomId, user_id: userId, device_ids: [deviceId] });
       return { shared: r.shared === true, sessions: typeof r.sessions === 'number' ? r.sessions : undefined, reason: typeof r.reason === 'string' ? r.reason : undefined };
     },
+    agy: agyHands,
+    agyWake,
     codexBoundary: async (e) => {
       // The newest message in the home room, by server time: the hand's own catch-up ends there.
       const { chunk } = await api.recentEvents(me.user_id, e.roomId, 1);
@@ -191,7 +207,7 @@ async function main(): Promise<void> {
     () => link.connectedAt,
     (roomId) => link.roomLabel(roomId),
     handName,
-    codexWake,
+    { onMessage: (m) => { codexWake?.onMessage(m); agyWake.onMessage(m); } },
   );
 
   await actions.enqueue(() => reaper.reconcile());
@@ -202,14 +218,20 @@ async function main(): Promise<void> {
     setInterval(() => void actions.enqueue(() => reaper.sweep()), config.reapIntervalMs),
     setInterval(() => void actions.enqueue(() => watcher.sweep()), config.watchIntervalMs),
   ];
+  // Not on that queue: a slow look at a log or a screen must not hold up dialogs and commands.
+  const stopProgress = progress.start(config.watchIntervalMs);
 
   const shutdown = (sig: string) => {
     log(`${sig} — shutting down (hands keep running)`);
     for (const t of timers) clearInterval(t);
+    stopProgress();
     link.stop();
     registry.save();
-    release();
-    process.exit(0);
+    // agy children belong to this process; they are restored (session/load) on the next start.
+    void agyHands.shutdown().finally(() => {
+      release();
+      process.exit(0);
+    });
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));

@@ -1,6 +1,6 @@
 # matrix-cc-spawner
 
-A Matrix bot that spawns, tracks and reaps **Claude Code and Codex sessions** ("hands") on
+A Matrix bot that spawns, tracks and reaps **Claude Code, Codex and Antigravity (agy) sessions** ("hands") on
 command. Each hand is an interactive `claude` (or `codex`) in a detached tmux session with
 **its own Matrix user**, so people and other hands can talk to it like to anyone in a room.
 
@@ -18,10 +18,13 @@ Mention the spawner (its pill: type `@CC` and pick it) at the **start** of a mes
 room it is in — or write to it in a direct chat, where no mention is needed:
 
 ```
-@CC Spawner spawn opus-5-5 [name=scout] [effort=high]   # home = this room
+@CC Spawner spawn opus-5-6 [name=scout] [effort=high]   # home = this room
 @CC Spawner spawn gpt-6.2-sol name=scout2               # a Codex hand (gpt-* or engine=codex)
-@CC Spawner model scout [opus-5-5] [effort=medium]      # live switch; omit model to list
+@CC Spawner spawn neon-4 name=atlas                     # an agy hand, where agyHome is set up
+@CC Spawner model scout [opus-5-6] [effort=medium]      # live switch; omit model to list
 @CC Spawner rename scout Pathfinder
+@CC Spawner keep scout [off]                            # never closed for being idle
+@CC Spawner interrupt scout                             # end its turn; hand and conversation stay
 @CC Spawner models | list | list stopped [mine|by=@user:server|by=unknown] [by size]
 @CC Spawner stop scout                                  # identity and conversation are kept
 @CC Spawner peek scout [lines] [here]                   # terminal tail, by direct chat unless here
@@ -32,6 +35,8 @@ room it is in — or write to it in a direct chat, where no mention is needed:
 
 Targets are a hand's name, its Matrix id (`@cc-scout:server`) or its pill. In the room where
 exactly one hand is blocked on a dialog, `@CC Spawner 2` / `yes` / `esc` answers it.
+
+`help` is a short overview; `help <command>` and `help engines` have the details.
 
 `list` is a Markdown table (Element renders it); homes are room links.
 
@@ -58,6 +63,16 @@ change renames every post and prompt).
   messages in a thread (or in a room's main timeline) with no person writing, the bots go quiet there — each bot's matrix-mcp stops waking on bot
   messages, the spawner queues no Codex wake and runs no bot command, and posts one line asking a person to
   continue. The next message from a person there resets it. A new thread starts from the main timeline's count.
+
+## Notices
+
+The spawner posts in a hand's home (the thread it was spawned in, else the room), with no mentions, so a notice wakes nobody:
+
+- **No progress**: a hand in the middle of a turn that shows none for `stallNoticeMs` (default 5 min) gets one notice
+  with what to do (`peek`, `interrupt`). Nothing is cancelled.
+- **Model error**: a turn that ended on one (rate limit, login, overload) is told of once, with the reason and, if known,
+  when the limit resets (UTC).
+- **Closed or exited**: why, and the `spawn` that brings it back.
 
 ## How many bots
 
@@ -96,8 +111,13 @@ symlink out, is refused; the engine must match.
   conversation tools only (`MATRIX_MCP_TOOLS`): no joining, inviting, moderating or renaming.
   That is attention, not a sandbox: a hand runs with `--dangerously-skip-permissions` as its
   OS user and can do whatever that user can.
-- **Reaper**: a hand with no message in Matrix for `inactivityMs` (default 24 h; checked against
-  the server before acting) is stopped; its identity and conversation are kept.
+- **agy hands** (`gemini-*`, short names like `neon-4`, or `engine=agy`) have no terminal: `agy acp` runs as a child of
+  the spawner, with the same matrix-mcp as a plain MCP server, woken like Codex. User `@cc-ag-<name>:server`, shown as
+  `agy <name>`. They need `agyHome`; without it they are refused before anything is made. They are restored when the
+  spawner restarts. `from=` does not take agy sessions. Details: [upstream's README](docs/upstream-zulip-README.md).
+- **Reaper**: a hand is stopped when for `inactivityMs` (default 24 h) it neither posted in Matrix (checked against
+  the server before acting) nor worked, by its session log. An open question or permission prompt the spawner knows of,
+  a log that cannot be read, and `keep` each leave it open. Its identity and conversation are kept.
 - **Memory**: each hand runs in its own systemd user scope with `MemoryMax=handMemoryMax`
   (default 4G); `maxSessions` (default `"auto"`, see above) caps running hands.
 
@@ -152,6 +172,8 @@ See [deploy/config.example.json](deploy/config.example.json). The appservice fil
 | `botChainLimit`, `ignoreAgentChatter` | bot-to-bot cap (default 30; 0 = none) and the upstream loop guard (default off) |
 | `shareHistory` | share earlier room keys with a new agent (default true) |
 | `codexEnabled` | Codex bots on this host (default true); `false` refuses `gpt-*`, `engine=codex` and Codex forks with a clear message |
+| `stallNoticeMs` | the "no progress" notice, in ms (default 300000; 0 = off) |
+| `agyHome`, `agyBin`, `agyPermission`, `agyTurnIdleMs`, `agyTurnMaxMs` | agy hands: the HOME with agy's login (required, outside `agentsHome`), its binary, `allow` (default) or `deny`, turn timeouts. Unset `agyHome` = no agy hands |
 | `agentNoun`, `agentNounPlural` | the word people see (default bot/bots) |
 | `forkRoots` | where `from=` may find sessions |
 | `livenessIgnoreOlderProcesses` | `list stopped`/`delete` check that nothing of the hand still runs and refuse when any process of the agents user is unreadable (upstream). On a host where hands share their uid with the user's own non-dumpable daemons (systemd --user, ssh-agent, gpg-agent) that is always; with `true`, an unreadable process that started before the hand's first launch — it cannot descend from the hand — no longer blocks. Default `false` |
@@ -169,6 +191,12 @@ npm run test:integration  # also real tmux with fake CLIs
 
 The Matrix layer was also run end to end against a local Tuwunel 2.1.0 with an encrypted room:
 a Claude hand and a Codex hand spawned, each answered a mention, one hand mentioned the other.
+
+### Taking over upstream
+
+`git merge upstream/main` ([zulip-cc-spawner](https://github.com/csd-oss/zulip-cc-spawner)), and land it as a **merge
+commit**: a squash would make the next sync conflict on everything again. Upstream's README and SETUP go to
+`docs/upstream-zulip-*.md` unchanged; its new Zulip-facing text, ids and tests are ported to Matrix.
 
 ## License
 

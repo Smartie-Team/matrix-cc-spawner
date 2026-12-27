@@ -119,6 +119,9 @@ test('config: collaborative controls default, optional owner, strict boolean val
     assert.throws(() => load({ memoryHeadroom: 'some' }), /memoryHeadroom/);
     assert.throws(() => load({ botChainLimit: -1 }), /botChainLimit/);
     assert.equal(load({ botChainLimit: 0 }).botChainLimit, 0);
+    assert.equal(load().stallNoticeMs, 300_000);
+    assert.equal(load({ stallNoticeMs: 0 }).stallNoticeMs, 0);
+    for (const stallNoticeMs of [null, -1, 1.5, '300000', false]) assert.throws(() => load({ stallNoticeMs }), /stallNoticeMs must be a whole number/);
     for (const creatorOnlyControls of [null, 0, 1, 'false', 'true']) assert.throws(() => load({ creatorOnlyControls }), /creatorOnlyControls must be a boolean/);
   } finally {
     if (previous === undefined) delete process.env.CC_SPAWNER_CONFIG;

@@ -5,6 +5,7 @@ import { after } from 'node:test';
 import { SpawnerActions, type Invocation } from '../src/actions.js';
 import type { Invoker, Where } from '../src/auth.js';
 import { parseCommand, modelsListing } from '../src/commands.js';
+import { enginesHelp, overviewHelp } from '../src/help.js';
 import { LocalHost } from '../src/host.js';
 import { ClaudeLauncher } from '../src/launcher.js';
 import type { Notifier } from '../src/notifier.js';
@@ -247,9 +248,23 @@ setInterval(()=>{},1000);
   await run('stop cxtest');
 });
 
+test('spawn opus-5-6 launches claude-opus-5-6 with its effort', async () => {
+  const r = await run('spawn opus-5-6 name=newest effort=max');
+  assert.match(r.content, /Spawned \*\*\[cc-opus-5-6\/max\] newest\*\* as @cc-[a-z-]+:test \(claude-opus-5-6, effort max/);
+  const e = registry.findAlive('newest')!;
+  assert.equal(e.model, 'claude-opus-5-6');
+  const { argv } = JSON.parse(readFileSync(join(dir, `run-${e.sessionId}.json`), 'utf8'));
+  assert.equal(argv[argv.indexOf('--model') + 1], 'claude-opus-5-6');
+  assert.equal(argv[argv.indexOf('--effort') + 1], 'max');
+  await run('stop newest');
+});
+
 test('models and help models return the capability listing through actions', async () => {
   const direct = await run('models');
-  assert.equal(direct.content, modelsListing());
+  assert.equal(direct.content, `${modelsListing()}\n\nagy (\`gemini-*\`) is not set up on this host.`);
   assert.deepEqual(await run('help models'), direct);
-  assert.match((await run('help')).content, /Codex efforts:/);
+  assert.equal((await run('help')).content, overviewHelp());
+  assert.equal((await run('help engines')).content, enginesHelp());
+  const refused = (await run('spawn opus-5-5 effort=turbo')).content;
+  assert.match(refused, /^effort `turbo` not supported — [^\n]* — see `help spawn`$/);
 });

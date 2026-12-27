@@ -19,6 +19,11 @@ chmod 0700 /home/cc-spawner
 install -m 0440 deploy/sudoers-cc-spawner /etc/sudoers.d/cc-spawner && visudo -cf /etc/sudoers.d/cc-spawner
 ```
 
+`closefrom_override` lets the spawner run `sudo -C 4` for agy hands: sudo then keeps
+fd 3 open, the pipe on which the launch reports the process agy will run as. Without
+it sudo refuses `-C` and no agy hand starts (the spawn says why); Claude and Codex
+hands do not use it.
+
 ## 2. Software for the hands (as `cc-agents`)
 
 - Claude Code (`claude`), signed in or pointed at your model endpoint (step 4).
@@ -102,7 +107,7 @@ journalctl -u cc-spawner -f
 
 ## Control policy / upgrading PR #8
 
-`creatorOnlyControls` defaults to `false`: allowed spawner callers can rename, switch
+`creatorOnlyControls` defaults to `false`: allowed spawner callers can rename, `keep`, switch
 models live, answer model menus, send raw keys, answer permission prompts, and revive
 with a different model or home topic/stream.
 Set it to `true` to restrict these to the hand's creator or configured owner.

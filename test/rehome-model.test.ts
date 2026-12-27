@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { SpawnerActions } from '../src/actions.js';
 import { parseCommand } from '../src/commands.js';
+import { commandHelp } from '../src/help.js';
 import type { Where } from '../src/auth.js';
 import type { SpawnerConfig } from '../src/config.js';
 import { LocalHost } from '../src/host.js';
@@ -27,6 +28,7 @@ const home = { kind: 'room', roomId: '!old:test', roomName: 'cc-hands' } as cons
 const elsewhere = { kind: 'room', roomId: '!new:test', roomName: 'elsewhere' } as const satisfies Where;
 /** Same room name, another room: a rehome by id (Zulip's topic change has no Matrix equivalent). */
 const renamedRoom = { kind: 'room', roomId: '!changed:test', roomName: 'cc-hands' } as const satisfies Where;
+const said = async (r: Promise<{ content: string }>) => (await r).content;
 type FixtureOverrides = Omit<Partial<SpawnerConfig>, 'ownerUserId' | 'allowedUsers'> & { ownerUserId?: number | null; allowedUsers?: number[] };
 function fixture(overrides: FixtureOverrides = {}) {
   const dir = tmp();
@@ -273,10 +275,14 @@ test('live rename failure is warning, not a model rollback', async () => {
 
 for (const request of ['model scout effort=medium', 'model scout gpt-absent effort=medium']) test(`${request}: home-room snapshot, auth numeric answer, reopen/verify/apply`, async () => {
   const f = live('codex'); f.state.panes = ['Ask Codex to do anything', CODEX_MODELS];
+  // Effort-only falls back to the menu only when the current model is off screen.
+  const effortOnly = !request.includes('gpt-absent');
+  if (effortOnly) f.registry.update(f.e, { model: 'gpt-5.6-nova' });
   assert.match((await f.run(request, elsewhere)).content, /menu posted/);
   assert.equal(f.posts[0].roomName, 'cc-hands'); assert.equal(f.posts[0].roomId, '!old:test');
+  assert.match(f.posts[0].content, effortOnly ? /Current model `gpt-5\.6-nova` not on Codex's screen, so the effort was not switched/ : /Requested model not on screen/);
   assert.match(f.posts[0].content, /6\. GPT-6.1 Terra/); assert.match(f.posts[0].content, /More entries/);
-  assert.equal(f.e.model, 'gpt-6-sol'); assert.equal(f.renames.length, 0);
+  assert.equal(f.e.model, effortOnly ? 'gpt-5.6-nova' : 'gpt-6-sol'); assert.equal(f.renames.length, 0);
   assert.deepEqual(f.keys.slice(-2), [['Escape'], ['Escape']]);
   assert.match((await f.run('answer scout 6', home, 2)).content, /Only this hand's creator/);
   assert.match((await f.run('answer scout 999')).content, /posted model numbers/);
@@ -395,6 +401,21 @@ test('no running hand, pending question, and live Claude effort have clear refus
   f.e.pendingQuestion = { sig: 'x', postedAt: new Date().toISOString(), questions: [] };
   assert.match((await f.run('model scout opus-5-5')).content, /pending question/);
   assert.deepEqual(f.texts, []);
+});
+
+test('effort-only model checks the effort against the hand engine before any key is typed', async () => {
+  const f = live();
+  for (const bad of ['persistent', 'minimal', 'ultra']) {
+    assert.match((await f.run(`model scout effort=${bad}`)).content, new RegExp(`effort \`${bad}\` not supported`), bad);
+  }
+  assert.deepEqual(f.keys, []); assert.deepEqual(f.texts, []);
+  // A Claude effort still reaches the existing live-effort refusal.
+  assert.match((await f.run('model scout effort=high')).content, /stop and spawn/);
+  assert.equal(f.e.effort, 'high');
+  // Codex: a Claude-only effort is refused before the /model menu opens.
+  const c = live('codex');
+  assert.match((await c.run('model scout effort=ultracode')).content, /effort `ultracode` is not available on `gpt-6-sol` — Codex efforts:/);
+  assert.deepEqual(c.keys, []); assert.deepEqual(c.texts, []);
 });
 
 test('Claude numeric menu fallback closes the list and reopens a verified model confirmation', async () => {
@@ -543,6 +564,20 @@ test('Codex live effort-only change renames without changing model or identity',
   for (const field of ['botUserId', 'tmuxSession', 'workDir', 'handDir', 'sessionId'] as const) assert.equal(f.e[field], before[field], field);
 });
 
+test('Codex effort-only keeps the current model and switches without a menu', async () => {
+  const f = live('codex');
+  f.registry.update(f.e, { model: 'gpt-6.1-terra', personaName: '[cx-gpt-6-1-terr] Scout' });
+  const before = { ...f.e };
+  assert.match((await f.run('model scout effort=medium')).content, /to `gpt-6.1-terra, effort medium` without stopping/);
+  assert.deepEqual(f.posts, []); assert.equal(f.e.pendingModelMenu, undefined);
+  assert.deepEqual(f.texts, ['/model']);
+  assert.ok(f.keys.some(k => k.length === 1 && k[0] === '6'), 'selects the current model by its on-screen number');
+  assert.ok(!f.keys.some(k => k.includes('Escape')), 'nothing to dismiss after a confirmed switch');
+  assert.equal(f.e.model, 'gpt-6.1-terra'); assert.equal(f.e.effort, 'medium');
+  assert.deepEqual(f.renames, [[A, 'Codex Scout']]);
+  for (const field of ['botUserId', 'tmuxSession', 'workDir', 'handDir', 'sessionId'] as const) assert.equal(f.e[field], before[field], field);
+});
+
 for (const failRename of [false, true]) test(`effort-only revival rename failure=${failRename} preserves launch truth`, async () => {
   const f = fixture();
   const before = f.prior({ personaName: '[cc-sonnet-5-5/h] Scout' });
@@ -650,6 +685,44 @@ test('strict mode: unknown historical creator stays unknown; only owner may rena
   assert.equal(e.spawnedBy, undefined);
 });
 
+test('keep: the mark survives restart, stop, rename and revival; list shows it; `off` removes it', async () => {
+  const f = fixture();
+  f.prior({ status: 'alive' });
+  f.state.running = true;
+  assert.equal(f.registry.all()[0].keepOpen, undefined);
+  assert.doesNotMatch(await said(f.run('list')), /stays open/);
+  assert.match(await said(f.run('keep scout')), /stays open.*`keep scout off`/);
+  assert.match(await said(f.run('list')), /📌 stays open/);
+  await f.run('rename scout Pathfinder');
+  await f.run('stop Pathfinder');
+  assert.match(await said(f.run('spawn sonnet-5-5 name=Pathfinder')), /^Revived/);
+  const reloaded = new Registry(join(f.dir, 'registry.json'));
+  reloaded.load();
+  assert.equal(reloaded.all().length, 2);
+  assert.equal(reloaded.findAlive('Pathfinder')?.keepOpen, true);
+  assert.match(await said(f.run('list')), /📌 stays open/);
+  assert.match(await said(f.run('keep Pathfinder off')), /no longer marked/);
+  await f.run('stop Pathfinder');
+  await f.run('spawn sonnet-5-5 name=Pathfinder');
+  assert.equal(f.registry.findAlive('Pathfinder')?.keepOpen, undefined);
+});
+
+test('keep: a stopped hand can be marked; who may do it follows creatorOnlyControls', async () => {
+  const f = fixture();
+  const e = f.prior();
+  assert.match(await said(f.run('keep scout', home, 2)), /^Only this hand's creator/);
+  assert.equal(e.keepOpen, undefined);
+  assert.match(await said(f.run('keep nobody')), /No hand matches/);
+  await f.run('keep scout', home, 9);
+  assert.equal(e.keepOpen, true);
+  assert.match(await said(f.run('keep scout off', home, 2)), /^Only this hand's creator/);
+  assert.equal(e.keepOpen, true);
+  const open = fixture({ creatorOnlyControls: false });
+  const any = open.prior();
+  await open.run('keep scout', home, 2);
+  assert.equal(any.keepOpen, true);
+});
+
 for (const status of ['alive', 'reaped', 'failed', 'cleanup', 'provisioning'] as const) test(`rename rejects another ${status} hand's current name, suffix and aliases`, async () => {
   const f = live(); const before = structuredClone(f.e);
   f.prior({ suffix: 'other', personaName: '[cc-opus-5-5/h] Taken', friendlyName: 'Taken', nameAliases: ['Reserved'], tmuxSession: 'cc-other', botUserId: B, status });
@@ -708,6 +781,7 @@ test('renamed busy hand cannot be respawned under either name, including another
 
 test('effort-only Codex menu flow preserves custom name', async () => {
   const f = live('codex');
+  f.registry.update(f.e, { model: 'gpt-5.6-nova' }); // off screen: menu fallback
   await f.run('rename scout Pathfinder');
   f.state.panes = ['Ask Codex to do anything', CODEX_MODELS]; f.state.capture = 0;
   assert.match((await f.run('model Pathfinder effort=medium')).content, /menu posted/);
@@ -1276,4 +1350,135 @@ for (const field of ['nameAliases', 'friendlyName'] as const) test(`fresh spawn 
   assert.match((await f.run('spawn opus-5-5 name=fresh')).content, /Name collision/);
   assert.deepEqual(f.registry.all(), before);
   assert.deepEqual(f.launches, []); assert.deepEqual(f.subscriptions, []);
+});
+
+// Each `help model` example runs, through the real actions and live switcher,
+// on a hand of the engine it names (scout: Claude, fixer: Codex). The agy
+// example (atlas) runs in agy.test.ts.
+test('every `help model` example for a Claude or Codex hand works on that engine', async () => {
+  const examples = commandHelp('model')!.examples;
+  const engines: Record<string, 'claude' | 'codex' | 'agy'> = { scout: 'claude', fixer: 'codex', atlas: 'agy' };
+  for (const example of examples) {
+    const cmd = parseCommand(example) as { kind: string; target: string; model?: string };
+    assert.ok(cmd.target in engines, `${example}: unknown example hand`);
+    const engine = engines[cmd.target];
+    if (engine === 'agy') continue;
+    const f = fixture();
+    const e = f.prior(engine === 'claude'
+      ? { status: 'alive', personaName: '[cc-opus-5-5] Scout', model: 'claude-opus-5-5' }
+      : { status: 'alive', suffix: 'fixer', engine, harness: 'cx', personaName: '[cx-gpt-6-sol] Fixer', model: 'gpt-6-sol', tmuxSession: 'cx-fixer', botUserId: '@cc-cx-fixer:test' });
+    f.state.running = true;
+    f.state.panes = engine === 'codex'
+      ? ['Ask Codex to do anything', CODEX_MODELS, CODEX_REASONING, CODEX_CHANGED]
+      : cmd.model
+        ? ['? for shortcuts', CLAUDE_CONFIRM.replaceAll('Opus 5.5', 'Sonnet 5.5'), CLAUDE_CHANGED.replace('Opus 5.5', 'Sonnet 5.5')]
+        : ['? for shortcuts', 'Select model\n❯ 1. Sonnet 5.5\n  2. Opus 5.5'];
+    const reply = (await f.run(example)).content;
+    if (cmd.model) {
+      assert.match(reply, /without stopping/, `${example}: ${reply}`);
+      assert.equal(f.registry.findAlive(cmd.target)!.model, cmd.model, example);
+    } else {
+      assert.match(reply, /menu posted/, `${example}: ${reply}`);
+    }
+    assert.equal(e.status, 'alive', example);
+    assert.equal(f.launches.length, 0, example);
+  }
+  assert.ok(examples.some((x) => x.startsWith('model atlas ')), 'an agy example');
+});
+
+test('Claude spawn: an id naming an agy model is refused before any launch, with the agy hint', async () => {
+  const f = fixture();
+  const reply = (await f.run('spawn claude-neon-4 name=x effort=medium')).content;
+  assert.match(reply, /^`claude-neon-4` names an agy model, not a Claude one — did you mean `neon-4` \(agy\)\? To use it on Claude anyway, add `engine=claude`\./);
+  assert.equal(f.launches.length, 0); assert.equal(f.registry.all().length, 0); assert.deepEqual(f.renames, []);
+});
+
+test('Claude spawn: opus-5-6 launches as claude-opus-5-6', async () => {
+  const f = fixture();
+  assert.match((await f.run('spawn opus-5-6 name=fresh effort=ultracode')).content, /^Spawned .*cc-opus-5-6.*\(claude-opus-5-6, effort ultracode/);
+  assert.equal(f.launches[0].model, 'claude-opus-5-6');
+  assert.equal(f.launches[0].effort, 'ultracode');
+});
+
+test('Claude spawn and revive say the model is as requested and unverified', async () => {
+  const f = fixture();
+  const spawned = (await f.run('spawn opus-5-5 name=fresh effort=medium')).content;
+  assert.match(spawned, /^Spawned \*\*\[cc-opus-5-5\/med\] fresh\*\* as @cc-[a-z-]+:test \(claude-opus-5-5, effort medium — model as requested, unverified\) in tmux `cc-fresh`/);
+  assert.equal(f.launches[0].model, 'claude-opus-5-5');
+
+  const g = fixture(); g.prior();
+  assert.match((await g.run('spawn sonnet-5-5 name=scout')).content, /^Revived \*\*\[cc-sonnet-5-5\] Scout\*\* \(@cc-scout:test, claude-sonnet-5-5, effort high — model as requested, unverified\) in tmux/);
+});
+
+test('engine=claude launches a Claude id naming an agy model as given, and the reply says so', async () => {
+  const f = fixture();
+  const reply = (await f.run('spawn claude-neon-4 name=x effort=medium engine=claude')).content;
+  assert.match(reply, /^Spawned \*\*\[cc-neon-4\/med\] x\*\* as @cc-[a-z-]+:test \(claude-neon-4, effort medium — model as requested, unverified; it names another engine's model \(`engine=claude`\)\)/);
+  assert.equal(f.launches[0].model, 'claude-neon-4'); assert.equal(f.launches[0].effort, 'medium');
+  const e = f.registry.alive()[0];
+  assert.equal(e.engine, 'claude');
+  f.state.running = true;
+  // Stopping it names the revival that is not refused.
+  assert.match((await f.run('stop x')).content, /`spawn claude-neon-4 name=x engine=claude` revives it/);
+  assert.match((await f.run('spawn claude-neon-4 name=x')).content, /names an agy model, not a Claude one/);
+  assert.equal(f.launches.length, 1);
+  // Same identity again (the fake writes no transcript, so it starts fresh).
+  assert.match((await f.run('spawn claude-neon-4 name=x engine=claude')).content, /^Spawned \*\*\[cc-neon-4\/med\] x\*\* as @cc-[a-z-]+:test \(claude-neon-4, effort medium — model as requested, unverified; it names another engine's model/);
+  assert.equal(f.launches.length, 2); assert.equal(f.launches[1].tmuxSession, 'cc-x'); assert.equal(f.launches[1].model, 'claude-neon-4');
+});
+
+test('model <claude hand> <id>: ids naming an agy model are refused without touching the pane; engine=claude switches', async () => {
+  const f = live();
+  const refused = (await f.run('model scout claude-neon-4')).content;
+  assert.equal(refused, '`claude-neon-4` names an agy model, not a Claude one — did you mean `neon-4` (agy)? To use it on Claude anyway, use `model scout claude-neon-4 engine=claude`. Nothing was changed.');
+  assert.deepEqual(f.texts, []); assert.deepEqual(f.keys, []); assert.equal(f.e.model, 'claude-sonnet-5-5');
+
+  f.state.panes = ['? for shortcuts', '⎿  Set model to claude-neon-4'];
+  const forced = (await f.run('model scout claude-neon-4 engine=claude')).content;
+  assert.match(forced, /^Changed \*\*\[cc-neon-4\/h\] Scout\*\* to `claude-neon-4, effort high` \(model as requested, unverified; it names another engine's model \(`engine=claude`\)\) without stopping/);
+  assert.deepEqual(f.texts, ['/model claude-neon-4']); assert.equal(f.e.model, 'claude-neon-4');
+});
+
+test('model <claude hand> <known id>: switch reply says the model is unverified', async () => {
+  const f = live();
+  assert.match((await f.run('model scout opus-5-5')).content, /^Changed \*\*\[cc-opus-5-5\/h\] Scout\*\* to `claude-opus-5-5, effort high` \(model as requested, unverified\) without stopping; same session and workdir\.$/);
+});
+
+test('model <claude hand> <new Claude id>: a family the portal does not know is switched to as given', async () => {
+  const f = live();
+  f.state.panes = ['? for shortcuts', '⎿  Set model to claude-mythos-5-2'];
+  assert.match((await f.run('model scout claude-mythos-5-2')).content, /^Changed \*\*\[cc-mythos-5-2\/h\] Scout\*\* to `claude-mythos-5-2, effort high` \(model as requested, unverified\) without stopping/);
+  assert.deepEqual(f.texts, ['/model claude-mythos-5-2']); assert.equal(f.e.model, 'claude-mythos-5-2');
+});
+
+test('Claude spawn: new families and provider forms launch as given', async () => {
+  for (const id of ['claude-mythos-5-2', 'us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0', 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opus-prod']) {
+    const f = fixture();
+    assert.match((await f.run(`spawn ${id} name=x`)).content, /^Spawned .*model as requested, unverified\)/, id);
+    assert.equal(f.launches[0].model, id);
+  }
+});
+
+test('startup warning on a model-changing revival: the reply names what was sent, not the kept registry model', async () => {
+  const f = fixture();
+  f.prior({ model: 'claude-neon-4', effort: 'high', engine: 'claude', personaName: '[cc-neon-4/h] Scout' });
+  f.state.warning = 'startup not confirmed';
+  const reply = (await f.run('spawn fable-5-3 name=scout')).content;
+  assert.equal(f.launches.at(-1)!.model, 'claude-fable-5-3');
+  // The registry and name keep the old model…
+  const e = f.registry.all().at(-1)!;
+  assert.equal(e.model, 'claude-neon-4'); assert.equal(e.personaName, '[cc-neon-4/h] Scout'); assert.deepEqual(f.renames, []);
+  // …and the reply says so, never presenting it as the requested model.
+  assert.match(reply, /^Revived \*\*\[cc-neon-4\/h\] Scout\*\* \(@cc-scout:test, claude-fable-5-3, effort high requested, not confirmed\) in tmux/);
+  assert.doesNotMatch(reply, /claude-neon-4, effort high — model as requested/);
+  assert.doesNotMatch(reply, /as requested/);
+  assert.match(reply, /\n⚠️ startup not confirmed\n⚠️ Model\/effort switch not confirmed: `claude-fable-5-3, effort high` was sent, but the registry keeps `claude-neon-4, effort high` and the bot display name is unchanged\. Inspect with `peek`\.$/);
+});
+
+test('startup warning without a model change: requested and kept are the same model, still not confirmed', async () => {
+  const f = fixture(); f.prior();
+  f.state.warning = 'startup not confirmed';
+  const reply = (await f.run('spawn sonnet-5-5 name=scout')).content;
+  assert.match(reply, /^Revived \*\*\[cc-sonnet-5-5\] Scout\*\* \(@cc-scout:test, claude-sonnet-5-5, effort high requested, not confirmed\) in tmux/);
+  assert.doesNotMatch(reply, /as requested|switch not confirmed/);
 });

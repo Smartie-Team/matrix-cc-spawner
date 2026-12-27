@@ -58,12 +58,16 @@ export interface BotEntry {
   workDirAdoption?: DirectoryIdentity;
   nameScheme?: 'bracket-v1' | 'stable-v2';
   harness?: string;
-  engine?: 'claude' | 'codex';
+  engine?: 'claude' | 'codex' | 'agy';
   model: string;
   /** Reasoning effort this launch ran with; re-passed on revival (CC does not restore it). */
   effort?: string;
   /** Claude Code conversation id — assigned at first launch, --resume'd on revival. */
   sessionId: string;
+  /** agy only: the session could not be restored after its process exited
+   *  or the spawner restarted; mentions are not delivered (never replaced by
+   *  a fresh session). Cleared by stop + spawn (a new launch record). */
+  degraded?: string;
   /** Inclusive model-owned backscroll boundary (server time, ms); the wake
    *  queue owns only messages after it. */
   codexCatchupThrough?: number;
@@ -76,6 +80,8 @@ export interface BotEntry {
   firstPostAt?: string;
   /** The "hasn't said anything since spawn" warning was posted. */
   silenceWarned?: boolean;
+  /** Never closed for idleness (`keep`). */
+  keepOpen?: boolean;
   status: BotStatus;
   /** Why the entry left 'alive' (reaped-idle | died | stopped by …). */
   endReason?: string;
@@ -92,6 +98,13 @@ export interface BotEntry {
   paneWindowRows?: number;
   /** The earlier conversation this hand was forked from (`spawn … from=`). */
   forkedFrom?: { engine: 'claude' | 'codex'; id: string };
+  /** The home was told that the hand shows no progress in its turn: when,
+   *  and the time of the last line of work its session log had by then. Gone
+   *  once the hand makes progress or the turn ends. */
+  stallNotice?: { at: string; work?: string };
+  /** Turns that ended on a model error up to this time in the session log were
+   *  told of in the home, or came before the watch did. */
+  turnErrorsSeen?: string;
   /** A dialog the session is blocked on (posted to the home room). */
   pendingQuestion?: PendingQuestion;
   /** Snapshot only: no TUI is left open while waiting for a Matrix answer. */

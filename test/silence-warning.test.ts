@@ -47,7 +47,7 @@ function setup(lastPost: LastPostLookup = async () => undefined) {
   const tmux = { hasSession: async () => true, killSession: async () => { kills++; } } as unknown as Tmux;
   // Activity intake needs only the registry; no launcher or external clients run.
   const actions = new SpawnerActions({ registry } as ActionDeps);
-  const reaper = new Reaper(registry, tmux, notifier, { inactivityMs: 24 * 3600_000 }, lastPost);
+  const reaper = new Reaper(registry, tmux, notifier, { inactivityMs: 24 * 3600_000 }, lastPost, async () => false);
   return { dir, registry, entry, posts, notifier, actions, reaper, kills: () => kills };
 }
 
@@ -198,7 +198,7 @@ test('silence: provisioning message through control intake survives alive transi
   registry.update(s.entry, { status: 'alive', lastActivity: new Date().toISOString() });
   const reloaded = new Registry(join(s.dir, 'revived.json'));
   reloaded.load();
-  const reaper = new Reaper(reloaded, { hasSession: async () => true } as unknown as Tmux, s.notifier, { inactivityMs: 24 * 3600_000 }, async () => { lookups++; return undefined; });
+  const reaper = new Reaper(reloaded, { hasSession: async () => true } as unknown as Tmux, s.notifier, { inactivityMs: 24 * 3600_000 }, async () => { lookups++; return undefined; }, async () => false);
   await reaper.sweep();
   assert.deepEqual(s.posts, [], 'an observed provisioning post must prevent a later warning');
   assert.ok(reloaded.alive()[0].firstPostAt);
@@ -221,7 +221,7 @@ test('silence: delayed old-launch message during provisioning revival still warn
   await c.drain();
   registry.update(s.entry, { status: 'alive' });
   let lookups = 0;
-  const reaper = new Reaper(registry, { hasSession: async () => true } as unknown as Tmux, s.notifier, { inactivityMs: 24 * 3600_000 }, async () => { lookups++; return timestamp; });
+  const reaper = new Reaper(registry, { hasSession: async () => true } as unknown as Tmux, s.notifier, { inactivityMs: 24 * 3600_000 }, async () => { lookups++; return timestamp; }, async () => false);
   await reaper.sweep();
   await reaper.sweep();
   assert.equal(s.posts.length, 1, 'an old launch must not suppress the new launch warning');
@@ -268,7 +268,7 @@ test('silence: fallback also accepts a same-second startup post', async () => {
   const s = setup();
   const posted = Math.floor(Date.parse(s.entry.spawnedAt) / 1000) * 1000;
   s.registry.update(s.entry, { spawnedAt: new Date(posted + 999).toISOString() });
-  const reaper = new Reaper(s.registry, { hasSession: async () => true } as unknown as Tmux, s.notifier, { inactivityMs: 24 * 3600_000 }, async () => posted);
+  const reaper = new Reaper(s.registry, { hasSession: async () => true } as unknown as Tmux, s.notifier, { inactivityMs: 24 * 3600_000 }, async () => posted, async () => false);
   await reaper.sweep();
   assert.equal(s.entry.firstPostAt, new Date(posted).toISOString());
   assert.deepEqual(s.posts, []);

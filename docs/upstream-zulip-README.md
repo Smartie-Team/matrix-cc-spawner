@@ -14,9 +14,10 @@ control surface, identities, auth and hosting model are Zulip's.
 Mention the spawner at the **start** of a message in an allowed stream (or DM it):
 
 ```
-@**CC Spawner** spawn opus-5-5 [name=scout] [effort=high]   # home = this stream + topic
-@**CC Spawner** model scout [opus-5-5] [effort=medium]    # live switch; omit model to list
+@**CC Spawner** spawn opus-5-6 [name=scout] [effort=high]   # home = this stream + topic
+@**CC Spawner** model scout [opus-5-6] [effort=medium]    # live switch; omit model to list
 @**CC Spawner** rename scout Pathfinder                      # visible name only; follows creatorOnlyControls
+@**CC Spawner** keep scout [off]                             # never closed for idleness; follows creatorOnlyControls
 @**CC Spawner** models                                     # also: help models
 @**CC Spawner** list
 @**CC Spawner** list stopped                                 # creator, home, last activity
@@ -25,8 +26,10 @@ Mention the spawner at the **start** of a message in an allowed stream (or DM it
 @**CC Spawner** peek scout [lines] [here]                    # terminal tail, DM unless here
 @**CC Spawner** answer scout 2 | 1,3 | yes | text: … | esc   # a hand blocked on a dialog
 @**CC Spawner** show scout                                   # read its screen again, post the request in full
-@**CC Spawner** press scout 1 enter                          # raw keys (not for prompts: use answer)
+@**CC Spawner** press scout 1 enter                          # raw keys (for a prompt: only where its post says so; else answer)
+@**CC Spawner** interrupt scout                              # end the turn it is working on; hand and conversation stay
 @**CC Spawner** rescan
+@**CC Spawner** help [<command>|engines]                     # overview; one command; models per engine
 ```
 
 `list` and `list stopped` use Markdown tables with columns **hand / model / home /
@@ -37,7 +40,8 @@ past the first hour the absolute UTC minute follows, e.g. `10 d ago (2026-11-04
 Registry text in cells (names, models, topics, creators) is written with numeric
 character references for Markdown-significant characters, because Zulip has no
 backslash escapes: pipes, `$$`, `~~`, mentions and links show as plain text. Blank lines before
-and after each table let Zulip render it correctly. Redundant generated names
+and after each table let Zulip render it correctly. A list too long for one message
+continues in further messages, divided between rows, each with the table header. Redundant generated names
 are omitted; ambiguous short names get a copyable command target in parentheses.
 `list stopped` shows each stopped hand once, with short command name, creator
 (username or user id; unknown for old records), home topic and last activity when
@@ -51,7 +55,7 @@ unresolved ties refuse without changes. Use the parenthesized target when shown:
 it may be a tmux name or a reserved `hand:<encoded-tmux>` address that cannot be
 confused with another hand's alias (the `hand:` prefix is reserved in any case,
 e.g. `HAND:`; the encoded tmux name is exact). These targets also work with `stop`, `peek`,
-`answer`, `press`, `model`, `rename` and `delete`. Hints use the same selection.
+`answer`, `press`, `interrupt`, `model`, `rename` and `delete`. Hints use the same selection.
 New names remain limited to 1–24 letters, digits or hyphens, and cannot overlap
 another identity's names, tmux, email or aliases.
 
@@ -204,7 +208,7 @@ topic where you issued the command, **not** the hand's home topic. Privacy
 trade-off: the screen becomes visible to everyone in that topic and may contain
 sensitive terminal output. In a DM, `here` replies in that DM instead.
 
-- **Models** are explicit versions (`opus-5-5`, `sonnet-5-5`, `fable-5-1`, `haiku-4-5`, … or a full
+- **Models** are explicit versions (`opus-5-6`, `sonnet-5-5`, `fable-5-1`, `haiku-4-5`, … or a full
   id). Bare `opus`/`sonnet` are refused so launches do not silently change meaning after a CLI upgrade. **Effort** (`low`…`max`, `ultracode`) is validated per model and kept across
   revivals; `effort=default` clears it.
 - **Names**: new hand `[cc-<model>/<effort>] <name>`, bot `cc-<name>-bot@…`, tmux `cc-<name>`
@@ -219,7 +223,7 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
   Changing model or home (including topic) follows `creatorOnlyControls`: any allowed caller
   by default; creator/owner in strict mode (with the adopted-hand exception below).
   Revival never transfers authorship to the reviver; ordinary command allow-lists still apply.
-- **Blocked hands**: a question dialog or permission prompt is posted in the hand's topic; answer
+- **Blocked hands** (Claude hands; agy hands follow `agyPermission` and never ask): a question dialog or permission prompt is posted in the hand's topic; answer
   with `answer`, or in that topic simply `@**CC Spawner** yes` / `2` / `esc`. A permission prompt's
   post is the whole request as the hand's terminal shows it (see *Permission prompts* below);
   `show <hand>` (in its topic: `show`) reads the screen again and posts what is open now.
@@ -231,8 +235,36 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
 - **Raw keys** (in streams and DMs; optionally creator/owner-only): `press` uses the `space` keyword for spaces; literal text starting with
   `-` or `--` works too, e.g. `press scout /codex:review space --base space main enter`.
   Sends are sequential, not atomic; on failure the reply lists the completed keys and recovery options.
-- **Reaping**: a hand with no public Zulip activity for 24 h (checked against Zulip before acting)
-  is stopped; its identity and conversation are kept. A hand that says nothing for 10 minutes
+- **No progress in a turn**: a hand in the middle of a turn that shows no progress for `stallNoticeMs`
+  (default `300000`, 5 min; `0` = off) gets one notice in its home topic, with the tool it is running when that is
+  known. Nothing is cancelled and no key is sent: it may be stuck, or running something long. See
+  [Hands that show no progress](#hands-that-show-no-progress).
+- **A turn ended by a model error** (usage limit, refusal, overload, login …): one notice in the hand's home
+  topic with the provider's reason and what to do next. See [Turns that end on an error](#turns-that-end-on-an-error).
+- **`interrupt <hand>`** (same access rule as `press`) ends the turn a hand is working on; the hand and its
+  conversation stay, and it takes up mentions again. With no turn running, or with a question or
+  permission prompt open, it sends nothing and says so.
+- **Reaping**: a hand that for 24 h (`inactivityMs`) had no public Zulip activity (checked against
+  Zulip before acting) and did no work in its session is stopped; its identity and conversation
+  are kept. The notice gives the time without work, or `inactivityMs` if the hand worked on for more than 5 min after its last post. `keep <hand>` exempts a hand until `keep <hand> off`, also across restarts, `rename`,
+  `stop` and revival; `list` marks it.
+  - Work is read from the session's log and those of its subagents and workflows. Claude: a message to the
+    hand (from people, a monitor, a scheduled wake-up …), a tool call or its result, by the times in the
+    transcript; its file's time says nothing, as Claude Code touches it in an idle hand too. The connector's
+    notices that its connection dropped or came back are not work, nor is an answer to them in words only.
+    Codex: any write to its rollout. agy: any ACP event but a usage count, counted anew after a restart of
+    the spawner. What the screen shows does not matter.
+  - A Claude hand with a tool call still open is not stopped, however long that takes. Other work that
+    leaves no trace in the log for 24 h does not keep a hand: a background shell command, a monitor or
+    scheduled wake-up that is silent that long, a single Codex call.
+  - A question or permission prompt that the spawner relayed keeps the hand for as long as it is open.
+    One it does not relay (any of Codex's) does not, unless it is an open tool call of Claude's.
+  - `/clear` begins another log, so for Claude every log in the project folder of the hand's directory
+    counts, with those of git worktrees that Claude made below it. Hands from before `workDir` share a
+    folder: work there in a session that is no hand's keeps them all. Codex's `/new` is not followed.
+  - A hand whose log cannot be found or read is not stopped; the spawner's log says why. That includes a
+    Claude hand that moved into a git worktree, as its transcript moves along.
+- **No sign of life**: a hand that says nothing for 10 minutes
   after starting gets a warning — it may not be connected. Messages during startup count;
   pre-launch messages do not, even if delivered late. Spawn time is rounded down to
   Zulip's seconds so same-second startup posts count. Activity uses message time,
@@ -244,11 +276,126 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
   rather than treated as silence.
 - Commands sent while the spawner was offline are never run; it says so once per topic.
 
+## Hands that show no progress
+
+The spawner looks at every hand each `watchIntervalMs` (20 s), beside its queue of commands and dialogs: a
+slow or hanging look delays no command and no other hand, and is not started a second time. A notice needs a **running turn** and
+`stallNoticeMs` without **progress**:
+
+| engine | a turn is running when | progress is |
+| --- | --- | --- |
+| agy | the spawner's own `session/prompt` is unanswered and not being cancelled | any ACP event but a usage count |
+| Claude | the transcript's last turn has not ended (`turn_duration`, a final `stop_reason`, an API error, `[Request interrupted by user…`) **and** the hand's screen shows it working (`esc to interrupt` in the footer, or the live status row) | a line of work in the transcript, a subagent's log that grew, or a new row on the screen |
+| Codex | the rollout's last turn event is `task_started`, not `task_complete` or `turn_aborted`, **and** the screen shows the live `… (12s • esc to interrupt)` row | a line of work in the rollout but for questions after a running command that bring nothing new, or a new row on the screen |
+
+Timers, token counts, the status row (spinner, retry countdown) and the input box are not progress, nor
+is a resize of the terminal. API retries alone are not progress either.
+
+There is one notice per silent stretch: the next one needs progress and then silence again, or a later turn.
+A restart of the spawner does not repeat a notice (it is recorded in the registry); silence is counted anew
+from the restart, and the notice then says "at least". A restart ends an agy hand's turn, so none is running.
+Nor does a log that was cut or replaced repeat it: what counts is the time of its last line of work.
+
+A Codex hand that waits for a command asks after it about once a minute (`wait`, or `write_stdin` with nothing
+to write, also inside an `exec` script). Such a question, its answer without new output, and the thinking in between
+are not progress; a script counts as such a question only if its input is plainly empty. New output, the end of the
+command, a message or any other call is progress. The notice then names the tool that started the command.
+
+The open tool call is named by the tool's name (Claude, Codex) or its ACP kind such as `execute` (agy),
+never by its title, command or arguments; a call with neither is not named. The spawner's log line of the
+notice is the same text.
+
+When in doubt there is **no notice**. In particular it stays silent when the log or the screen does not
+look as it does in Claude Code 2.1.355 and Codex 0.177.3, when a question or prompt is open, when a Claude hand waits
+for background agents or shells after its turn has ended, and, after a spawner restart, for a Codex turn whose
+start is more than 4 MiB back in its rollout. Right before it posts, the spawner reads log and screen
+again; if that takes more than 3 s, there is no notice in that pass. A command that keeps printing new text to the screen counts as
+progress even if it will never finish. A log is read once from at most 4 MiB before its end, then only where
+it grew.
+
+The hand reads its home topic too, so the notice and the replies of `interrupt` are notes for people: about the hand
+in the third person, with no mention but the silent one of the caller that starts every command reply, and with
+"*For people. scout doesn't need to reply.*" at the end. The wording is all that marks them: the bridge filters by
+stream, not by sender.
+
+`interrupt` sends Esc to a Claude or Codex hand's own pane if that screen shows a running turn and no
+dialog, then watches it for up to 3 s. The screen is read right before the key, not atomically with it.
+Each key is sent by a tmux command that itself checks that the pane is there and `synchronize-panes` is off.
+The own pane is the one tmux started with this hand's conversation id (Claude) or seed file (Codex),
+whichever pane is selected; if it cannot be told, or its window has `synchronize-panes` on, nothing is sent.
+`peek`, `press` and `model` go to the same pane.
+For agy it sends `session/cancel`; if agy does not end the turn within 30 s, the spawner tries to stop its
+process and the hand is degraded, as after `agyTurnIdleMs`. `agyTurnIdleMs` and `agyTurnMaxMs` work independently of the notice.
+
+After Esc has cut off a turn, **Codex** holds back its queue, and with it every mention, until a turn is started in
+its terminal. So once `interrupt` has seen the turn end that way, it types one line there: the last turn was
+interrupted on request and is not to be taken up again unless asked, a command may still be running, answer only OK.
+Waiting mentions follow after that. The line is typed only into an empty input box with no turn running, and is
+checked before Enter; with a draft in the box, a new turn, or a screen that cannot be read, nothing is typed and
+the reply says so and what to do. If a turn begins while the line is typed, it is taken out again.
+The pane is proven the hand's again right before the line and each key; once it cannot be, nothing more is typed and
+the reply says what was, though a change in the instant between that check and the key cannot be ruled out.
+Commands Codex had started go on (`/stop` is not sent: it would end every background process of the hand).
+`press <hand> esc` sends the bare key only: a Codex hand then takes up no mention until someone sends it a line.
+
+## Turns that end on an error
+
+When a model error ends a turn of a Claude or Codex hand, its home topic gets a notice, e.g.
+``⚠️ **scout** stopped on a model error: `This request has been flagged for possible cybersecurity risk`. The same request will likely be refused again, mention it with a different one.``
+It is found with the same look at the log as above, so within `watchIntervalMs`, and is posted with `stallNoticeMs` `0` too.
+
+| engine | a turn ended on an error when | seen in |
+| --- | --- | --- |
+| Codex | the rollout's `task_complete` carries an `error` | 0.177.3 |
+| Claude | the transcript has an assistant line with `isApiErrorMessage` and the turn does not go on after it | 2.1.355 |
+
+- The reason is the provider's (or the CLI's) own text
+  **up to the first thing that is not a plain word**; `…` marks the cut. Plain are English words of ASCII letters, `/login`, numbers of
+  up to 7 digits (`429`, `4:55pm`, `5-hour`) and field paths like `messages.1.content.0`, with ordinary punctuation. Only the first line
+  is used, at most 200 characters of it. Text that was cut ends with its last whole sentence
+  and `…` (without it for a limit whose reset time the notice gives); if it has none, or no text is left, the
+  error's code from the log (Codex: `codex_error_info`, unless it is `other`; Claude: `error`) leads the reason.
+  - Guaranteed: the text ends before the first quotation (any opening quotation mark or backtick), `=`, `@`, URL, e-mail or IP address,
+    host name with dots, file path or markup, and before the first word that mixes letters and digits in any way but those above.
+    It also ends right after the first word that contains `key`, `token`, `secret`, `pass`, `pwd`, `credential`, `cookie`,
+    `authorization`, `bearer` or `basic`.
+  - Not guaranteed: plain words before that point are posted as they are. If a provider repeats the request without quotation marks, or
+    names a person or a letters-only secret with none of those words before it, that is posted.
+- A notice posted more than a minute after the error (the spawner or Zulip was down) says when the turn ended, in each reader's time zone.
+- What to do next depends on structured fields only. A **limit** is named with its reset time where the log has one
+  (Claude: `quotaLimits.resetsAt`; Codex: the used-up window in `rate_limits`), and it says so when Claude Code is set to
+  go on by itself then, when the limit has reset since, or when no reset time is known. A **refusal** (Codex `invalid_prompt` and codes ending in `_policy` or `_policy_violation`, Claude `stop_reason` `refusal`)
+  says that a repeat will likely be refused too. For anything else: mention the hand to continue. A mention reaches a
+  Codex hand after an error; only Esc holds its queue back.
+- A **menu** the CLI left on the screen (Codex: `Chat paused as a precaution`; Claude: what to do about a long usage limit)
+  is named with its options, cut in the same way, each with the `press` command that picks it.
+- There is one notice per failed turn. The time of the last one is kept in the registry, so a restart, a rename or a revival does
+  not repeat it; what failed before the spawner first looked at a hand is not told of. Of what failed while the spawner was
+  down, only the hand's last turn is. If another turn has begun by then, the notice says so and that it is for people. A notice that could not be posted is tried again at the next look.
+- Requests that were retried with success, interrupted turns and stopped hands get none. The notice mentions nobody and wakes no hand.
+
 ## Models and effort
 
 `models` (or `help models`) lists aliases → full model ids, CLI, allowed efforts,
-and default behaviour. `gpt-*` selects Codex; other ids select Claude. Override
-with `engine=codex|claude`. Codex hands are named `[cx-<model>] <name>`.
+and default behaviour. `gpt-*` selects Codex, `gemini-*` and the agy short
+names `neon-4`, `carbon-4`, `hydrogen-4` select agy (Antigravity, see
+[agy hands](#agy-hands-antigravity-over-acp)); other ids select Claude. Override
+with `engine=codex|claude|agy`. Codex hands are named `[cx-<model>] <name>`, agy
+hands `[ag-<model>/<effort>] <name>`.
+
+A Claude-selected id is passed to Claude Code as given — new families,
+regional provider prefixes (`us-gov.anthropic.…`) and opaque inference-profile
+ids or ARNs included — unless it clearly names another engine's model. Then
+`spawn` and `model` refuse it before anything starts, with that engine's name
+as a hint: an agy family (`claude-neon-4` → `neon-4`; learned families too) or
+a Codex/OpenAI one (`gpt`, `o3`, `sol`/`terra`/`luna`/`astra` →
+`gpt-6.2-sol`, …). To send such an id to Claude anyway, add `engine=claude`
+(`spawn <id> engine=claude`, `model <hand> <id> engine=claude`); stop and
+reaper notices for such a hand name that revival. The Claude CLI reports no
+model back at launch, so Claude spawn, revive and `model` replies say the model
+is as requested and unverified; a wrong id shows at its first reply. When
+startup only warns, the reply names the model that was sent as requested and
+not confirmed, and says which model the registry kept.
 
 Thin-portal rule: pass through what the CLI accepts or rejects loudly; refuse only to prevent a silent downgrade, never impose guessed limits.
 
@@ -256,10 +403,15 @@ All Codex models accept the portal vocabulary `minimal`, `low`, `medium`, `high`
 `xhigh`, `max`, and `ultra` for pass-through, including listed models, unlisted
 models and arbitrary ids with `engine=codex`. Codex decides model compatibility;
 local packaged CLI/help does not establish unsupported-effort behavior.
-`models` shows relayed capability data (upstream codex PR #761, not independently
-verified) as **advisory only**: Astra/Sol/Terra up to ultra, Luna up to max,
-and 5.5/5.4-mini up to xhigh. Higher vocabulary efforts are still passed through.
-`ultracode` is Claude-only. For example: `spawn gpt-5.5 name=scout effort=ultra`.
+Listed Codex models, newest first: exactly the `visibility: "list"` slugs of
+the catalog codex-cli 0.172.0 ships (`codex debug models --bundled`):
+`gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`,
+`gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`,
+`gpt-5.5` (legacy, still listed). Hidden slugs are left out. `models` shows the
+efforts the catalog lists as **advisory only**: low to ultra, Luna low to max,
+`gpt-5.5` low to xhigh. Other vocabulary efforts and unlisted `gpt-*` names
+(e.g. `gpt-5.4-mini`) are still passed through.
+`ultracode` is Claude-only. For example: `spawn gpt-6.2-sol name=scout effort=ultra`.
 Claude's existing rules are unchanged: they are documented as preventing silent
 CLI fallback; consult `models`.
 There is no default model. `effort=default` clears any stored effort and lets
@@ -295,6 +447,15 @@ whose sudo PAM stack starts `pam_systemd` (notably EL9), this is required for
 delete to work: otherwise each sudo call can create a user manager and a
 non-dumpable `(sd-pam)`, causing liveness to fail closed, including for the
 liveness helper's own sudo call.
+
+It also has `Defaults:cc-spawner closefrom_override`, for agy hands only: the
+spawner launches agy with `sudo -C 4` so that fd 3 — the pipe carrying the
+launch record (see [agy hands](#agy-hands-antigravity-over-acp) → Commands) — reaches
+the launch script; by default sudo closes every fd from 3 up. Without the
+override sudo refuses `-C`, nothing runs, and the agy spawn fails saying no
+launch record arrived. This was not verified against a live privileged sudo
+here: it relies on sudo's documented `-C`/`closefrom_override` behaviour, and
+the tests use a sudo stand-in with those semantics.
 
 `!pam_session` also skips `pam_keyinit`, `pam_limits`, `pam_env`, mkhomedir and
 session logging for those spawner sudo calls. On Ubuntu this includes sudo's
@@ -369,7 +530,7 @@ names/aliases reserved by another hand are refused. The new name and all old
 names resolve to that same hand for stop/peek/press/model and `spawn … name=…`
 (including revival/rehome); `list` shows the new name. Model/effort changes keep
 the custom friendly name. For example, after `rename scout Pathfinder`, either
-`spawn opus-5-5 name=Pathfinder` or `spawn opus-5-5 name=scout` revives it.
+`spawn opus-5-6 name=Pathfinder` or `spawn opus-5-6 name=scout` revives it.
 Rename checks every resulting name/alias, including the fixed suffix and tmux
 session, against other hands' reserved names; pre-existing overlaps can therefore
 prevent a rename. Spawn resolves exact/legacy/history identities before rename aliases.
@@ -451,7 +612,7 @@ upload root; overlapping private/workspace paths are also left unexported.
 
 ## Codex hands
 
-`spawn gpt-5 name=scout effort=high` infers Codex; Claude remains the default
+`spawn gpt-6.2-sol name=scout effort=high` infers Codex; Claude remains the default
 for other models. `engine=codex` or `engine=claude` overrides inference.
 Codex identities use `[cx-<model>] <name>` (the existing bounded model slug).
 Set optional `codexBin` to the agents user's Codex executable; default: `codex`.
@@ -507,10 +668,219 @@ environment; host availability must be checked by the operator.
 
 Codex spawn/revive snapshots an inclusive home-topic message-ID boundary: catch-up may answer only still-unanswered mentions at or below it; newer mentions are delivered only by the spawner queue, buffered until startup completes. Earlier conversation requests are not re-admitted from backscroll; Claude catch-up is unchanged.
 
+## agy hands (Antigravity over ACP)
+
+`spawn neon-4 effort=high name=scout` (or `spawn gemini-4-neon-high …`; any
+`gemini-*` id or agy short name, or `engine=agy`) starts an agy hand: display
+name `[ag-<model>/<effort>] <name>` (here `[ag-neon-4/h] scout`), short name `ag-<name>`
+(bot email, workdir and the registry's `tmuxSession` key — there is **no tmux
+session**). The spawner itself owns one `agy acp` child per hand and talks
+[ACP](https://agentclientprotocol.com) (JSON-RPC over stdio) to it:
+
+1. `agy --version` is logged at every hand (re)start (agy auto-updates).
+2. `initialize` → `session/new {cwd: <hand workdir>, mcpServers: [zulip]}`.
+   The Zulip MCP server is passed **per session**, with exactly the
+   command/args/env a Codex hand gets (`MCPL_ENABLED=false`, `HOME=agentsHome`);
+   nothing is added to agy's own config (`agy mcp add` is not used).
+3. The requested family + effort is resolved to one exact id from the
+   `availableModels` agy returns (see [agy model and effort](#agy-model-and-effort)),
+   then `session/set_model {sessionId, modelId}` when that id is not the
+   session's current model. A model or effort agy does not list fails the
+   spawn and names what it offers.
+   The same holds after `session/load`: a hand only takes prompts once its
+   model is confirmed (reported as current, or `session/set_model`
+   succeeded). Otherwise an automatic restore marks it **degraded** with that
+   reason, and a manual revival is refused before the seed; either way the
+   session id is kept for a retry.
+4. The seed (the same catch-up-boundary prompt Codex hands get) is the first
+   `session/prompt`; its `session/update` stream (message chunks, tool calls,
+   usage) is kept in memory for `peek`.
+
+Config keys:
+
+| key | default | meaning |
+| --- | --- | --- |
+| `agyBin` | `agy` | the agy executable, as the agents user sees it |
+| `agyHome` | unset | HOME (and `XDG_CONFIG/DATA/STATE/CACHE_HOME` under it) that agy — and only agy — runs with. Its login lives here. Must be an absolute path **outside `agentsHome`**: compared component by component, both as written and with symlinks resolved (a symlink, or a missing path under a symlinked parent, that lands inside `agentsHome` is refused; so is e.g. `<agentsHome>/..agy`). Checked at startup and again at every agy launch; if the spawner user cannot resolve the path (e.g. a non-traversable parent) the launch is refused rather than guessed. It must be readable/writable by the agents user. Unset ⇒ agy spawns fail with a clear message. Log agy in once as the agents user with `HOME=<agyHome>`; never copy the login into the hands' HOME. |
+| `agyPermission` | `allow` | `allow` (YOLO, like codex/claude hands): agy is launched as `agy acp --dangerously-skip-permissions` (agy: "Auto-approve all tool permission requests"), and any `session/request_permission` agy still sends is answered with its `allow_once` option. `deny`: launched **without** the flag; requests are answered `reject_once` at once — a hard refusal, nobody is asked (answering permission prompts from Zulip is for Claude hands only). Only that `*_once` option is ever chosen (never `allow_always`/`reject_always`), and only if it has an `optionId`; otherwise the request is answered `cancelled`. Every request and answer is logged (`[agy] … permission request`) and shown in `peek`. When a turn ends after a refused permission or a failed tool call and the hand posted nothing to Zulip since the turn began (it waits up to 3 s for that post before the hand's next turn starts), the spawner posts one line to its home topic, e.g. ``⚠️ **[ag-neon-4/h] scout** (agy) turn ended: `Run shell: ls` refused by policy. It posted nothing this turn — mention it to continue.`` (or ``… `<tool>` failed. …``). |
+| `agyTurnIdleMs` | `600000` (10 min) | per-turn idle-progress timeout: no ACP event (`session/update` or an agent request) for this long ⇒ `session/cancel`, and a notice in the hand's home topic. A tool call agy reported as started and has not reported completed or failed counts as work, however long it runs silently (only `agyTurnMaxMs` bounds it). When agy ends the cancelled turn, the child and its session stay up and the next mention proceeds. If agy does not end it within 30 s of the cancel, that process is never prompted again: the spawner tries to stop it and the hand is **degraded** (see below), with a second notice saying whether the stop was confirmed — `stop` then `spawn <model> name=<hand>` restores the conversation. `0` disables. |
+| `agyTurnMaxMs` | off (`0`/unset) | optional hard cap on one turn, regardless of progress or tool calls in flight; same handling as the idle timeout. Set it to bound a turn whose tool call never ends. |
+
+The child runs as `agentsUser` (`sudo -n -H -u`, like every hand process), with
+cwd = the hand's workdir, after sourcing `agentsEnvFile` (as Codex does), then
+`env HOME=<agyHome> XDG_…=… <agyBin> acp --disable-telemetry [--dangerously-skip-permissions]`
+(the flag with `agyPermission: allow`, the default). The `--version` probe gets
+no flags.
+
+**Wake.** Mentions in the hand's own home topic wake it exactly like a Codex
+hand (same predicate: alive, same stream/topic, not itself, mentioned as the
+hand; same 20-deep bounded queue and rate-limited failure notice). Each wake is
+one `session/prompt`; turns are serialized per hand.
+
+**Persistence.** The agy `sessionId` is stored in the registry. When the child
+exits on its own, or the spawner restarts, a new `agy acp` is started and
+`session/load {sessionId, cwd, mcpServers}` restores the conversation — only
+once every process the hand had is confirmed gone (a child whose connection
+was closed may still be running); if that cannot be confirmed the hand is
+degraded rather than loaded twice. If that
+fails (or the child keeps exiting: more than 3 times in 10 minutes — prompts
+already queued are refused as soon as the budget is spent) the hand is
+marked **degraded** (`list` shows it), a notice is posted in its home topic, and
+mentions are no longer delivered — a fresh session is never silently
+substituted. `stop` then `spawn <model> name=<hand>` retries the restore; a
+revival whose `session/load` fails is refused the same way (use `delete` or a
+new name for a fresh conversation). Spawner shutdown terminates the children;
+the next start restores them.
+
+**Commands.** `stop` sends `session/cancel` for a turn in flight, then
+terminates the child (SIGTERM, SIGKILL after 5 s). The child is started as its
+own process group; under sudo (no pty: the spawner has no terminal) agy and
+the processes it starts stay in that group. The launch is a handshake: the
+launch script writes one record — the pid agy will have, its group, session
+and start time — on fd 3, a pipe nothing else writes to (stderr, where sudo
+and the env file may write anything, is not used), then waits for a go line
+on stdin. The spawner writes the go only once it has read that record and
+verified it: that process is alive with that start time, in the launcher's
+own group (read from its `/proc/<pid>/stat`; where `/proc` is mounted with
+`hidepid` the spawner cannot read it, and agy hands do not start). Only then does the script source `agentsEnvFile` and exec agy. No
+record, a record that does not verify (e.g. a launch outside the group: sudo
+with a pty), stdin closed or the script killed: no go, and the script exits
+before exec — so a launch never released never ran agy, however it ended, and
+is released once sudo has exited and its group is empty. A child only counts as gone once
+sudo has exited, the group is empty and agy's own pid is gone; sudo cannot
+pass SIGKILL on, so the SIGKILL goes to the group (and agy's pid) as the
+agents user too (`sudo -n -u <agentsUser> sh -c …`). `stop` therefore also ends
+what agy left running in its group. Nothing is signalled by number alone:
+right before each signal — in the spawner, and again inside that agents-user
+shell — the group must still hold a process known to be of this launch (sudo
+before it is reaped, agy by its reported pid and start time, or what was in
+the launcher's session the moment it exited), and a single pid must still
+have its recorded start time. These checks are `/proc` reads made as close to
+the signal as possible, not an atomic proof: a process number freed and reused
+in the instant between a check and its signal (or between sudo's reap and
+the scan of its session) would not be noticed; see Limitations. A group that
+can no longer be tied to the launch (its number may since name someone
+else's, or what is left was never seen as part of it) is left alone and the
+stop reported unconfirmed — retrying does not change that. `stop` says so:
+it succeeds once that group is gone on its own; otherwise an operator checks
+for leftover agy processes of the agents user, ends them, and restarts the
+spawner's service (`systemctl restart cc-spawner`: stopping the service ends
+every process it started, agy included; restarting only the Node process
+does not, and the new run assumes the previous run's processes are gone).
+Until then the hand stays owned and its name taken. Every process the spawner
+starts for a hand (the `--version` probe and `agy acp`) is owned from spawn
+until its exit is seen, including while a restore is still in progress: `stop`
+then cancels the restore, no further child is started, and no degraded notice
+follows. `stop` (and spawn-failure cleanup) only reports success once every
+exit is confirmed; otherwise the hand stays registered as running and a retry
+(or the reaper, for cleanup) signals the same processes again. `peek` shows the recent
+transcript the spawner saw over ACP (not a terminal). `model <hand> [<model>] [effort=…]`
+switches live through `session/set_model`; `model <hand>` lists agy's
+`availableModels` and the exact id the hand is on. `press` and `show` do not apply (no terminal, no dialogs);
+`list`, `rename`, `delete` and the reaper work as for other hands.
+
+### agy model and effort
+
+agy encodes effort in its model ids: agy 1.5.21 lists
+`gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`,
+`gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-pro-orchestrator[-neon|-argon]`
+(no effort variants), `claude-opus-5-5-{low,medium,high}` and
+`claude-sonnet-5-5-{low,medium,high}`; its default is `gemini-4-neon-high`.
+
+- A hand stores the **family** (`gemini-4-neon`) and the **effort**, like a
+  Claude hand: `effort=low|medium|high|xhigh` on `spawn` and `model`, kept
+  across revivals, `effort=default` clears it. A full id is split on the way in:
+  `spawn gemini-4-neon-high` = `spawn gemini-4-neon effort=high` (a different
+  `effort=` next to it is refused).
+- At launch and on `model`, family + effort resolve to one id from the
+  session's own `availableModels` (`neon-4` + `high` → `gemini-4-neon-high`). An
+  effort the family does not offer is an explicit error listing the valid ones
+  (`gemini-4-carbon` efforts: low, medium, high, default).
+- `default` = agy's default for the family: agy's default model when it is of
+  that family; else the bare family id if listed (`gemini-pro-orchestrator`);
+  else the family's variant at the effort of agy's default (`carbon-4` →
+  `gemini-4-carbon-high`). agy's default is read from `session/new`; a hand
+  started by `session/load` (a spawner restart, or a revival of a stopped
+  hand) uses its loaded session's current model instead.
+- `model <hand> effort=<e>` keeps the family; `model <hand> <model>` keeps the
+  stored effort (an error if the new family lacks it — add `effort=`).
+- The display name shows model and the effort agy actually runs: with
+  `effort=` given, that one (`[ag-neon-4/h] scout`); without it, the effort of
+  the id agy's default resolved to (`spawn hydrogen-4` → `gemini-4-hydrogen-high`
+  → `[ag-hydrogen-4/h] scout`), updated after spawn, revival and `model`. The
+  hand still stores "default"; a revival resolves it again, but a restored
+  session stands in for agy's default (above), so reviving with
+  `effort=default` a hand last run at `effort=low` keeps `low` (and shows
+  `/low`). Only
+  an id with no effort suffix (`gemini-pro-orchestrator`) shows `/d`; if agy
+  listed no models at all, the id is sent as asked and the reply says agy picks
+  its effort. A family agy names no default for (agy's default model is of
+  another family and has no matching effort) is refused with the efforts to
+  pick from — nothing is selected. The spawn/model replies and `peek` show the
+  exact agy id.
+- **Short names**: `neon-4`, `carbon-4`, `hydrogen-4` (optionally
+  `-<effort>`) → `gemini-4-<name>`. Further `gemini-<major>-<name>` families
+  that a live session lists are learned at runtime (e.g. a future
+  `argon-5`); Claude family names and `gpt` are never treated as agy names, so
+  `gpt-*` stays Codex and `opus-5-6`/`sonnet-5`/… stay Claude.
+- **agy's `claude-*` ids** are reachable only through agy explicitly:
+  `spawn opus-5-5 engine=agy effort=high` (or `spawn claude-opus-5-5-high
+  engine=agy`) runs agy on `claude-opus-5-5-high`; without `engine=agy` those
+  names start a Claude Code hand (`claude-opus-5-5-high` is sent to Claude
+  Code as given, unverified). On a running agy hand,
+  `model <hand> opus-5-5 effort=high` switches to it because agy lists it.
+- `session/set_model {sessionId, modelId: "gemini-4-neon-low"}` was verified
+  live against agy 1.5.21 (returns `{}`, the next prompt works). agy's
+  `configOptions` `model` select (family ids) and `session/set_config_option`
+  are not used.
+
+### agy limits
+
+- **Modes**: `session/set_mode` is not called (agy offers `default`,
+  `accept-edits`, `plan`). Permissions come from the launch flag
+  (`agyPermission`), with the request handler as the fallback. agy's
+  permission requests are never posted to Zulip for an answer (that is
+  Claude-only): `allow` approves, `deny` refuses outright.
+- **Transport.** Each child's stdio is contained: non-JSON output and valid
+  JSON that is not a JSON-RPC object are logged and skipped; a reply with the
+  wrong `jsonrpc`, or with neither (or both) `result` and `error`, fails that
+  request (a `null` result is a valid empty one). A stdin/stdout error, a
+  stdout line over 16 MiB, or more than 4 MiB waiting for agy to read its
+  stdin (writes honor backpressure) closes the connection: outstanding
+  requests fail and the child is terminated, which then counts as an exit
+  (restore, budget). A turn on a healthy connection is bounded by
+  `agyTurnIdleMs` (no progress, no tool call running) and, if set,
+  `agyTurnMaxMs`; a turn agy does not end after the cancel degrades the hand
+  instead of sharing its process with the next prompt. Nothing a detached
+  process still sends (tool calls, failures, permission requests) counts for
+  a later turn; its permission requests are still answered per policy.
+- A process that moves itself out of agy's process group (its own
+  `setsid`/`setpgid`) is not followed; nor is one the env file starts that
+  way before agy is exec'd.
+- Process identity is re-proven from `/proc` (pid, group, start time) right
+  before each signal, but not atomically with it. Residual windows: a process
+  number freed and reused between a check and the signal — in the spawner,
+  and again in the agents-user shell — or between sudo's exit being reaped and
+  the scan that records what was left in its session, could be taken for the
+  launch's. Each needs the kernel to hand out that same number again within
+  that interval (scheduling included), not over the time between `stop`
+  retries; none was reproduced. A spawner restart restores sessions
+  without knowledge of the previous run's processes (service stop ends them
+  with the service's cgroup).
+- The transcript shown by `peek` is in memory only: it starts empty after a
+  spawner restart (the restored conversation itself is agy's).
+- A degraded hand stays alive in the registry (it holds its name and a
+  capacity slot) until someone stops it; the reaper still reaps it when idle.
+- agy and its tools run as the agents user, so a hand can read `agyHome`
+  (the login) just as Codex hands can read `~/.codex`. `agyHome` keeps the login
+  out of the hands' HOME, not out of reach.
+- Legacy registry entries without an `engine` field whose model is `gemini-*`
+  would now be inferred as agy.
+
 ## Control configuration and upgrade notes
 
 - `creatorOnlyControls` is a boolean, default **false**: any caller allowed to use the
-  spawner may `rename`, switch models live, answer model menus, `press`, answer permission
+  spawner may `rename`, `keep`, switch models live, answer model menus, `press`, `interrupt`, answer permission
   prompts, and revive with another model or home topic/stream. Set **true** to restrict
   those controls to creator/owner (with the adopted-hand exception below).
 - `ownerUserId` is optional: omitted or `null` means **no owner**, never implicit user 9.
@@ -566,8 +936,9 @@ request. Two rules decide it:
   gone while the session lives on, or it was restarted without that id); its
   program has exited; several panes were started for it; or its window has
   tmux's `synchronize-panes` on, which would hand every key to all panes of
-  the window. (Codex hands have no dialogs bridged; their `peek` and `press`
-  go to the session as before.)
+  the window. (Codex hands have no dialogs bridged. Their `peek`, `press`,
+  `interrupt` and live model switch go to the hand's own pane too: the one
+  started with its seed file.)
 - **The pane is fitted to the prompt.** A prompt taller than the hand's terminal
   (the pane then starts in its description, inside its command box, or under it),
   one on a pane someone made small, or a subagent's prompt whose title is one row
@@ -635,7 +1006,10 @@ request. Two rules decide it:
     for them — see below. (In our runs of 2.1.306 / 2.1.323 under bypass, the
     prompts that carried a countdown were the hand's own Bash safety checks; a
     subagent's prompt had none, and writes to settings or hook files were not
-    asked about at all);
+    asked about at all.) One of its own Bash requests can be such a prompt, too:
+    where the model's message ends some tens of milliseconds after the call in
+    it, Claude Code writes the call to the transcript only once its prompt is
+    settled (seen on 2.1.306, 2.1.323, 2.1.331 and 2.1.355);
   - *a prompt in its text field (after Tab at the terminal) or in the
     screen-reader layout that no pending call identifies.* Those take an answer
     in two keys, and each key needs the request identified afresh;
@@ -647,10 +1021,11 @@ request. Two rules decide it:
     terminal is too short.
   Such a prompt is posted **once**, as far as the screen shows it, with the
   reason, and is not repeated while it reads the same but for its countdown's
-  clock. `show <hand>` reads it again. The post is a notification; no answer —
-  `esc` included — is passed on to it. It can be answered at the hand's
-  terminal; under a countdown Claude Code refuses it by itself; otherwise the
-  hand can be stopped.
+  clock. `show <hand>` reads it again. The post is a notification; no `answer` —
+  `esc` included — is passed on to it. It says what is left to do: answer it at
+  the hand's terminal, or look with `peek <hand>` and send the key yourself with
+  `press <hand> <key>`; under a countdown it adds when Claude Code refuses the
+  request by itself.
 - **A countdown never proves it is the same request.** In an unattended session
   Claude Code refuses a request by itself after about two minutes ("will
   automatically block this request in 1:42"); the post gives that time
@@ -695,7 +1070,8 @@ request. Two rules decide it:
      before.)
 - **How the answer is given** is read off the screen too, and a key that would
   mean something else is never sent:
-  - the option list (footer "Tab to amend"): the digit selects and submits;
+  - the option list (footer "Tab to amend"; from 2.1.355 one that starts with
+    "tab to amend"): the digit selects and submits;
   - the same list after someone pressed Tab at the terminal (its first row
     reads "Yes, and tell Claude what to do next", or its last "No, and tell
     Claude what to do differently" — a digit would be typed into that field):
@@ -732,9 +1108,37 @@ request. Two rules decide it:
   put in tmux's copy mode takes the key into that mode, not into Claude Code:
   the post is spent and the prompt posted anew. (The start-up screens of a
   launch are answered in the session as it was just created: one pane.)
+- **Multiple-choice questions** (AskUserQuestion) are posted part by part. In the
+  layout of 2.1.355 ("Ask · …") each key of an answer goes out only after the
+  screen showed what the one before it did:
+  - single choice: the option's digit. Your own words: the digit of "Type
+    something else", the text, and Enter only if the row then holds that text,
+    blanks included. Over several rows each break must be one the terminal has
+    to make there: at a blank of the text, or inside a word longer than a row.
+    (Blanks at a row break are not drawn, so an extra one there goes unnoticed.
+    Likewise, if someone at the terminal adds only a final blank to that same
+    answer while it is being given, that can go unnoticed, in the row and on
+    the review.)
+    Otherwise Enter is not sent, and the reply says how to finish: with `peek`
+    and, if the cursor is still on that row, `press <hand> enter`;
+  - pick any: the digits of the options that are not yet as the answer wants
+    them, then Right, and Enter on the Submit row when it is the only part.
+    Your own words are taken there only at the terminal;
+  - the review of a dialog with several parts is submitted only if every part
+    was answered from here and the review lists each answer as it was given.
+    Enter goes out once for it. The answers are kept in memory only: after a
+    restart of the spawner in the middle of a dialog, its review is not
+    submitted. Nor is one with a part answered at the terminal, or with an
+    answer that differs, is cut off or cannot be compared (an option whose label
+    takes more than one row, say). Such a review is posted with what is left to
+    do: `peek <hand>`, then `press <hand> enter` or `press <hand> esc`.
+  A question is posted for the terminal, and takes no answer, while its
+  free-text row is in use, while the cursor is on none of its options, when it
+  shows rows the bot does not know, or when the terminal cannot be made tall
+  enough for it. Questions of earlier versions are handled as before.
 - `press` is not part of any of this: it sends raw keys — to the hand's own
-  pane — with no check of what is on screen, and no post or reply suggests it
-  for a prompt.
+  pane — with no check of what is on screen. Only a post or reply about
+  something that takes no `answer` suggests it.
 - "Answer sent" confirms the key, not the outcome. If the bot cannot look at the
   screen after sending, or cannot save its record of what it sent, it says so
   on the "Answer sent" reply — the key is out, do not send it again. It reports
@@ -767,8 +1171,9 @@ rename failure is a warning, not a model rollback.
   menu default, and presses **s** to apply **for this session only**. Explicit
   efforts must be on screen (max/ultra can use “More reasoning…”); config.toml
   is not edited. The confirmed reasoning level is recorded for future launches.
-- With no model, or when it is absent from the visible menu, options are posted
-  to the hand's **home topic**. A ↓ is reported as more off-screen entries, not
+- With no model, the hand's current model is kept and only the effort changes.
+  When the requested (or current) model is absent from the visible menu, options
+  are posted to the hand's **home topic**. A ↓ is reported as more off-screen entries, not
   treated as a complete inventory. The menu is closed immediately; reply via
   `answer <hand> <number>` or a bare spawner-mentioned number in that home topic.
   Model-menu answers follow `creatorOnlyControls`, just like `model`; any authorized
@@ -781,6 +1186,12 @@ rename failure is a warning, not a model rollback.
   registry model/name update**. If a confirmation was sent but success could not
   be observed, inspect `peek`: the terminal may have applied it despite the
   missing acknowledgement. Do not assume an unconfirmed terminal was rolled back.
+- On a slow or busy machine Codex can still be drawing the `/model` suggestion
+  when the spawner presses Enter, and the menu does not open. The spawner then
+  reports a timeout and keeps the old model; `/model` may be left in the hand's
+  input. Check with `peek`, clear it in the hand (or ask the hand's owner), and
+  repeat the command. The spawner does not retry on its own: a second Enter could
+  select a menu row.
 
 Existing `bracket-v1` and `Claude-Code-*` identities keep their old email, tmux,
 handDir and workDir. Exact historical names still resolve; changed models use a

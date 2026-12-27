@@ -5,7 +5,9 @@ import type { Tmux } from './tmux.js';
 import { scopeUnit, shq, type LaunchRequest } from './launcher.js';
 import { handPaths, matrixEnv } from './handfiles.js';
 
-export const inferEngine = (model: string): 'codex' | 'claude' => /^gpt-/i.test(model) ? 'codex' : 'claude';
+/** Explicit prefixes only: `gpt-*` → codex, `gemini-*` → agy, everything else → claude. */
+export const inferEngine = (model: string): 'codex' | 'claude' | 'agy' =>
+  /^gpt-/i.test(model) ? 'codex' : /^gemini-/i.test(model) ? 'agy' : 'claude';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Startup/MCP override approach adapted from anima-research/cc-spawner

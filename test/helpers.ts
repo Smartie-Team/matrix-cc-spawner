@@ -1,20 +1,31 @@
+import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { SpawnerActions } from '../src/actions.js';
 import type { SpawnerConfig } from '../src/config.js';
+import { MatrixControl } from '../src/control.js';
+import type { IncomingMessage } from '../src/mcpl-client.js';
+import { MatrixNotifier } from '../src/notifier.js';
 
 /**
  * Gives a fake tmux its `sessionPanes`: every session is one pane, its id is
  * the session's name (so a fake's screens and keys stay keyed by session), and
  * tmux's record of what it was started with names the conversation of every
- * hand in `registry` — as the launcher starts a hand's pane.
+ * hand in `registry` — as the launcher starts a hand's pane. `sendIfAlone`
+ * goes to the fake's own sendText and sendKeys.
  */
-export function withHandPanes<T extends object>(tmux: T, registry: { all(): readonly { sessionId: string }[] }): T {
-  const fake = tmux as T & { capturePane?: (pane: string, lines?: number, styled?: boolean) => Promise<string>; sessionPanes?: unknown };
+export function withHandPanes<T extends object>(tmux: T, registry: { all(): readonly { sessionId: string; seedFile?: string }[] }): T {
+  const fake = tmux as T & { capturePane?: (pane: string, lines?: number, styled?: boolean) => Promise<string>; sessionPanes?: unknown;
+    sendKeys?: (pane: string, ...keys: string[]) => Promise<void>; sendText?: (pane: string, text: string) => Promise<void>; sendIfAlone?: (pane: string, ...args: string[]) => Promise<boolean> };
+  fake.sendIfAlone ??= async (pane: string, ...args: string[]) => {
+    await (args[0] === '-l' ? fake.sendText!(pane, args[2]) : fake.sendKeys!(pane, ...args));
+    return true;
+  };
   if (typeof fake.sessionPanes === 'function') return tmux; // a real Tmux, or a fake with panes of its own
   fake.sessionPanes = async (name: string, capture?: string, styled?: boolean) => ({
-    panes: [{ id: name, dead: false, synchronized: false, command: `claude ${registry.all().map((e) => `--resume '${e.sessionId}'`).join(' ')}` }],
+    panes: [{ id: name, dead: false, synchronized: false, command: registry.all().map((e) => `test -r '${e.seedFile}' && exec env claude --resume '${e.sessionId}'`).join('; ') }],
     ...(capture !== undefined ? { screen: await fake.capturePane!(capture, 0, styled) } : {}),
   });
   return tmux;
@@ -116,4 +127,40 @@ export function fakeProvisioner(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
   return provisioner;
+}
+
+/** Mention the spawner in the home room and return what it posts there: the
+ *  message goes in as matrix-mcp delivers it and the reply out through the real
+ *  control loop, command parser, actions and notifier. Only Matrix is a fake. */
+export async function sayInRoom(actions: SpawnerActions, config: SpawnerConfig, text: string, userId = tester.userId): Promise<string> {
+  const posts: { roomId: string; body: string }[] = [];
+  const notifier = new MatrixNotifier({
+    send: async (roomId, body) => { posts.push({ roomId, body }); return '$reply'; },
+    serverTime: async () => 2,
+    directRoom: async () => '!dm:test',
+  });
+  const me = { userId: '@cc-spawner:test', displayName: 'CC Spawner' };
+  const control = new MatrixControl(me, actions, notifier, config, () => 0, () => HOME_ROOM.roomName, () => undefined);
+  control.onIncoming([{ roomId: HOME_ROOM.roomId, messageId: '$m1', sender: userId, senderName: 'Tester', timestampMs: Date.now(),
+    body: `CC Spawner: ${text}`, mentionedUserIds: [me.userId], isPrivate: false } as IncomingMessage]);
+  await control.drain();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].roomId, HOME_ROOM.roomId);
+  return posts[0].body;
+}
+
+/** What a note in a hand's home must be, for a hand that reads it later.
+ *  `caller`: it is a command's reply, which starts with their id. */
+export function assertNoteForPeople(posted: string, name: string, caller?: string): void {
+  const mention = caller ? `${caller} ` : '';
+  assert.ok(posted.startsWith(mention), posted);
+  const text = posted.slice(mention.length);
+  assert.ok(text.endsWith(`\n\n*For people. ${name} doesn't need to reply.*`), text);
+  assert.doesNotMatch(text, /@/, 'wakes nobody');
+  assert.doesNotMatch(text, /\b(you|your|yours|please)\b/i, 'speaks to no hand');
+  const [what, ...actions] = text.slice(0, text.lastIndexOf('\n\n')).split('\n');
+  assert.match(what, /^\p{Emoji}\S* [^`]*\*\*/u, 'first what happened, and to whom');
+  assert.ok(what.includes(`**${name}**`), what);
+  for (const line of actions) assert.match(line, /^- .*`[^`]+`: \S/, 'then one action per line');
+  assert.ok(text.length < 520, `${text.length} characters`);
 }

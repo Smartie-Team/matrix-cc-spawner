@@ -73,7 +73,7 @@ test('a spawn whose cleanup kill fails stays occupied until the reaper confirms 
   assert.equal(c.registry.occupied().length, 1, 'and it counts toward capacity');
   assert.match((await c.run('spawn opus-5-5 name=stuck')).content, /is taken/);
 
-  const reaper = new Reaper(c.registry, tmux, c.posts, { inactivityMs: 1 }, async () => undefined);
+  const reaper = new Reaper(c.registry, tmux, c.posts, { inactivityMs: 1 }, async () => undefined, async () => false);
   await reaper.sweep();
   assert.equal(c.registry.all()[0].status, 'cleanup', 'still failing ⇒ still cleanup');
   killWorks = true;

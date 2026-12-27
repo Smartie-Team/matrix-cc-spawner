@@ -3,14 +3,17 @@ import type { IncomingMessage } from './mcpl-client.js';
 import type { Notifier } from './notifier.js';
 import { QUEUE_FAILURE } from './codex.js';
 
+/** Engines whose hands are woken by the spawner (no MCPL push channel). */
+export type WakeEngine = 'codex' | 'agy';
+
 /**
- * Is this home-room message addressed to the Codex hand? Its intentional
+ * Is this home-room message addressed to the hand the spawner wakes (Codex, agy)? Its intentional
  * mentions say so; a client that sends none (old clients) names the hand's id
  * or display name at a word boundary — the rule matrix-mcp applies for a
  * Claude hand. The spawner reads the message decrypted, as a room member.
  */
-export function addressed(e: BotEntry, m: IncomingMessage, displayName?: string): boolean {
-  if (e.engine !== 'codex' || e.status !== 'alive' || m.roomId !== e.roomId || m.sender === e.botUserId || m.undecryptable || m.editOf) return false;
+export function addressed(e: BotEntry, m: IncomingMessage, displayName?: string, engine: WakeEngine = 'codex'): boolean {
+  if (e.engine !== engine || e.status !== 'alive' || m.roomId !== e.roomId || m.sender === e.botUserId || m.undecryptable || m.editOf) return false;
   if (m.mentionedUserIds !== undefined) return m.mentionedUserIds.includes(e.botUserId);
   const text = m.body.toLowerCase();
   const local = e.botUserId.slice(1, e.botUserId.indexOf(':'));
@@ -39,11 +42,18 @@ export class CodexWake {
     private displayName: (e: BotEntry) => string | undefined,
     private queue: (e: BotEntry, text: string) => Promise<void>,
     private delay = () => new Promise<void>((r) => setTimeout(r, 1000)),
-    private now = Date.now) {}
+    private now = Date.now,
+    /** Same predicate, queue and notices for agy hands (one instance per engine). */
+    private engine: WakeEngine = 'codex',
+    private failure = QUEUE_FAILURE) {}
+
+  private get tag(): string {
+    return `[${this.engine} wake]`;
+  }
 
   onMessage(m: IncomingMessage): void {
     for (const e of [...this.registry.alive(), ...(this.registry.provisioning?.() ?? [])]) {
-      if (e.engine !== 'codex' || m.roomId !== e.roomId || m.sender === e.botUserId) continue;
+      if (e.engine !== this.engine || m.roomId !== e.roomId || m.sender === e.botUserId) continue;
       if (e.status === 'provisioning' && !this.startup.has(e)) {
         let resolve!: () => void;
         const promise = new Promise<void>((r) => { resolve = r; });
@@ -59,7 +69,7 @@ export class CodexWake {
       // decided after startup: overload must never post to chat.
       if (candidates.length >= MAX_PENDING) {
         candidates.shift();
-        console.warn('[codex wake] addressing intake full; dropped oldest candidate');
+        console.warn(`${this.tag} addressing intake full; dropped oldest candidate`);
       }
       candidates.push(m);
       if (!this.checks.has(e)) {
@@ -69,7 +79,7 @@ export class CodexWake {
             while (candidates.length && e.status === 'alive') {
               const candidate = candidates.shift()!;
               if (candidate.timestampMs <= (e.codexCatchupThrough ?? 0)) continue;
-              if (addressed(e, candidate, this.displayName(e))) await this.admit(e, candidate);
+              if (addressed(e, candidate, this.displayName(e), this.engine)) await this.admit(e, candidate);
             }
           } finally {
             this.candidates.delete(e);
@@ -90,13 +100,13 @@ export class CodexWake {
     this.pending.set(e, (this.pending.get(e) ?? 0) + 1);
     const next = (this.tails.get(e) ?? Promise.resolve()).then(async () => {
       if (e.status !== 'alive') return;
-      if (!e.sessionId) throw new Error('missing Codex session id');
+      if (!e.sessionId) throw new Error(`missing ${this.engine === 'codex' ? 'Codex' : 'agy'} session id`);
       // Its matrix-mcp has no live session to follow the thread: the message says where to answer.
       const thread = own.threadId ? `, thread ${own.threadId}${own.threadName ? ` "${own.threadName}"` : ''}; answer there: thread_id "${own.threadId}"` : '';
       await this.queue(e, `From ${own.senderName} (${own.sender}) in "${e.roomName}" (${e.roomId}${thread}), message ${own.messageId}:\n${own.body}`);
       await this.delay();
     }).catch(async (err) => {
-      console.error('[codex wake]', err);
+      console.error(this.tag, err);
       await this.notice(e);
       await this.delay();
     }).finally(() => {
@@ -112,8 +122,8 @@ export class CodexWake {
     if (this.notifying.has(e) || (last !== undefined && now - last < NOTICE_INTERVAL_MS)) return;
     this.lastNotice.set(e, now);
     this.notifying.add(e);
-    try { await this.notifier.postHome(e, QUEUE_FAILURE); }
-    catch (err) { console.error('[codex wake] notice failed', err); }
+    try { await this.notifier.postHome(e, this.failure); }
+    catch (err) { console.error(`${this.tag} notice failed`, err); }
     finally { this.notifying.delete(e); }
   }
 

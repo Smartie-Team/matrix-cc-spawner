@@ -10,15 +10,20 @@ export function effortAbbreviation(effort?: string): string {
   if (!effort || effort === 'default') return 'd';
   const abbreviations: Record<string, string> = {
     minimal: 'min', low: 'low', medium: 'med', high: 'h', xhigh: 'xh',
-    max: 'max', ultra: 'u', ultracode: 'u',
+    max: 'max', ultra: 'u', ultracode: 'u', persistent: 'p',
   };
   const abbreviation = abbreviations[effort];
   if (!abbreviation) throw new Error('bad hand effort');
   return abbreviation;
 }
 
-/** Harness label is separate from the model; infer cc/cx unless explicitly selected. */
-export function handName(model: string, friendly: string, harness = inferEngine(model) === 'codex' ? 'cx' : 'cc', effort?: string) {
+/** Display/tmux prefix per engine: cc (claude), cx (codex), ag (agy). */
+export function harnessFor(engine?: string): string {
+  return engine === 'codex' ? 'cx' : engine === 'agy' ? 'ag' : 'cc';
+}
+
+/** Harness label is separate from the model; infer cc/cx/ag unless explicitly selected. */
+export function handName(model: string, friendly: string, harness = harnessFor(inferEngine(model)), effort?: string) {
   if (!/^[a-z0-9-]+$/.test(harness) || !/^[A-Za-z0-9-]{1,24}$/.test(friendly)) throw new Error('bad hand name');
   const label = `${harness}-${modelSlug(model)}`;
   const personaName = `[${label}/${effortAbbreviation(effort)}] ${friendly}`;
@@ -27,12 +32,15 @@ export function handName(model: string, friendly: string, harness = inferEngine(
   return { personaName, shortName };
 }
 
-/** Display name only: never derive persistent paths from a changed model. */
-export function modelDisplayName(entry: { personaName: string; suffix: string; friendlyName?: string; harness?: string; engine?: string; effort?: string }, model: string): string {
-  if (entry.friendlyName !== undefined) return handName(model, entry.friendlyName, entry.harness ?? (entry.engine === 'codex' ? 'cx' : 'cc'), entry.effort).personaName;
+/** Display name only: never derive persistent paths from a changed model.
+ *  `effort` is the effort to show (default: the stored one); agy hands show
+ *  the effort agy actually resolved, which a stored "default" does not name. */
+export function modelDisplayName(entry: { personaName: string; suffix: string; friendlyName?: string; harness?: string; engine?: string; effort?: string }, model: string, effort = entry.effort): string {
+  const harness = entry.harness ?? harnessFor(entry.engine);
+  if (entry.friendlyName !== undefined) return handName(model, entry.friendlyName, harness, effort).personaName;
   const bracket = entry.personaName.match(/^\[[^\]]+\] (.+)$/);
-  if (bracket) return handName(model, bracket[1], entry.harness ?? (entry.engine === 'codex' ? 'cx' : 'cc'), entry.effort).personaName;
-  return handName(model, entry.suffix, entry.harness ?? (entry.engine === 'codex' ? 'cx' : 'cc'), entry.effort).personaName;
+  if (bracket) return handName(model, bracket[1], harness, effort).personaName;
+  return handName(model, entry.suffix, harness, effort).personaName;
 }
 
 /** The reserved `hand:` prefix is case-insensitive; the encoded tmux name is exact. */
@@ -49,7 +57,7 @@ export function canonicalHandTarget(entry: { tmuxSession: string }): string {
 }
 
 /** Localpart of a hand's Matrix user: its tmux name, inside the appservice
- *  namespace (`cc-scout` → @cc-scout; Codex `cx-scout` → @cc-cx-scout). */
+ *  namespace (`cc-scout` → @cc-scout; Codex `cx-scout` → @cc-cx-scout, agy `ag-scout` → @cc-ag-scout). */
 export function handLocalpart(tmuxSession: string, prefix = 'cc-'): string {
   const local = tmuxSession.toLowerCase();
   return local.startsWith(prefix) ? local : `${prefix}${local}`;
@@ -60,8 +68,9 @@ export function friendlyPart(entry: { personaName: string; suffix: string; frien
   return entry.friendlyName ?? entry.personaName.match(/^\[[^\]]+\] (.+)$/)?.[1] ?? entry.suffix;
 }
 
-/** What Matrix shows: `CC <model> <name>` for Claude, `Codex <name>` for Codex. */
+/** What Matrix shows: `CC <model> <name>` for Claude, `Codex <name>` for Codex, `agy <name>` for agy. */
 export function matrixDisplayName(entry: { personaName: string; suffix: string; friendlyName?: string; engine?: string; model: string }): string {
   const name = friendlyPart(entry);
-  return (entry.engine ?? inferEngine(entry.model)) === 'codex' ? `Codex ${name}` : `CC ${modelSlug(entry.model)} ${name}`;
+  const engine = entry.engine ?? inferEngine(entry.model);
+  return engine === 'codex' ? `Codex ${name}` : engine === 'agy' ? `agy ${name}` : `CC ${modelSlug(entry.model)} ${name}`;
 }

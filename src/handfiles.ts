@@ -75,16 +75,18 @@ export const HAND_GRANT = [
 
 /**
  * The tools a hand's matrix-mcp offers (MATRIX_MCP_TOOLS allowlist): reading,
- * talking, reacting and files. Not joining or leaving rooms, inviting,
- * moderating, or changing names, avatars and room settings — the spawner owns
- * a hand's rooms and identity. (Attention, not a sandbox: see README.)
+ * talking, reacting, files, and a thread's name, done mark and notifications.
+ * Not joining or leaving rooms, inviting, moderating, or changing user or room
+ * names, avatars and room settings — the spawner owns a hand's rooms and
+ * identity. (Attention, not a sandbox: see README.)
  */
 export const HAND_TOOLS = [
   'matrix_whoami', 'matrix_list_rooms', 'matrix_get_room_info', 'matrix_list_room_members', 'matrix_get_profile',
   'matrix_search_users', 'matrix_read_room_recent', 'matrix_read_history', 'matrix_read_thread', 'matrix_get_event_context',
   'matrix_search_messages', 'matrix_list_threads', 'matrix_get_reactions', 'matrix_get_read_receipts',
   'matrix_get_unread', 'matrix_mark_read', 'matrix_save_media', 'matrix_send_message', 'matrix_reply', 'matrix_react',
-  'matrix_edit_message', 'matrix_redact_event',
+  'matrix_edit_message', 'matrix_redact_event', 'matrix_set_thread_name', 'matrix_set_thread_done',
+  'matrix_get_thread_notifications', 'matrix_set_thread_notifications',
 ];
 
 /** matrix-mcp's environment for one hand (the bridge and Codex pass it on as is). */

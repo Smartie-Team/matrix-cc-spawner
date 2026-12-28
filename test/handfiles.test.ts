@@ -47,13 +47,14 @@ test('a hand accepts invitations from the people and agents allowed to drive the
   assert.deepEqual((renderBridgeConfig(explicit, ROOM, p) as { servers: { matrix: { dmAllowlist: string[] } } }).servers.matrix.dmAllowlist, []);
 });
 
-test('hands get conversation tools only: no joining, inviting, moderating or renaming', () => {
+test('hands get conversation tools only: no joining, inviting, moderating, or renaming users or rooms', () => {
   const cfg = testConfig(tmp());
   const tools = matrixEnv(cfg, handPaths(cfg.handsDir, 'cc-scout')).MATRIX_MCP_TOOLS.split(',');
   assert.deepEqual(tools, HAND_TOOLS);
-  for (const tool of ['matrix_send_message', 'matrix_read_room_recent', 'matrix_reply', 'matrix_react', 'matrix_save_media']) assert.ok(tools.includes(tool), tool);
+  for (const tool of ['matrix_send_message', 'matrix_read_room_recent', 'matrix_reply', 'matrix_react', 'matrix_save_media',
+    'matrix_set_thread_name', 'matrix_set_thread_done', 'matrix_get_thread_notifications', 'matrix_set_thread_notifications']) assert.ok(tools.includes(tool), tool);
   for (const tool of ['matrix_join_room', 'matrix_leave_room', 'matrix_invite_user', 'matrix_kick_user', 'matrix_ban_user',
-    'matrix_set_display_name', 'matrix_create_room', 'matrix_create_dm', 'matrix_set_power_level', 'matrix_upload_media']) assert.ok(!tools.includes(tool), tool);
+    'matrix_set_display_name', 'matrix_set_room_name', 'matrix_create_room', 'matrix_create_dm', 'matrix_set_power_level', 'matrix_upload_media']) assert.ok(!tools.includes(tool), tool);
 });
 
 test('agents are tagged as bots: botUsers, else the hands namespace', () => {

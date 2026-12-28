@@ -108,7 +108,8 @@ symlink out, is refused; the engine must match.
   `m.mentions` wakes it. The first prompt tells every bot how.
 - Hands join only the rooms they are spawned into, plus invitations from the people and agents
   allowed to drive the spawner (`MATRIX_MCPL_INVITE_FROM`). Their matrix-mcp offers
-  conversation tools only (`MATRIX_MCP_TOOLS`): no joining, inviting, moderating or renaming.
+  conversation tools only (`MATRIX_MCP_TOOLS`): no joining, inviting, moderating, or renaming users or rooms.
+  They can name a thread, mark it done and set its notifications (matrix-mcp ≥ `0ecd030`).
   That is attention, not a sandbox: a hand runs with `--dangerously-skip-permissions` as its
   OS user and can do whatever that user can.
 - **agy hands** (`gemini-*`, short names like `neon-4`, or `engine=agy`) have no terminal: `agy acp` runs as a child of

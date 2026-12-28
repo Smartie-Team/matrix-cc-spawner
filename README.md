@@ -64,6 +64,19 @@ change renames every post and prompt).
   messages, the spawner queues no Codex wake and runs no bot command, and posts one line asking a person to
   continue. The next message from a person there resets it. A new thread starts from the main timeline's count.
 
+## Mentions of an absent bot
+
+A mention of one of the spawner's bots in a room that bot is not in reaches nobody. The spawner then says so once, in the
+same room or thread: «@cc-scout не в цій кімнаті, повідомлення до нього не дійде.» The notice mentions nobody and never
+says where the bot is.
+
+- Asked is the homeserver, about the room: a bot hears all threads of a room it is in. A bot that joins within 5 seconds,
+  or whose rooms cannot be read, is not reported. The same bot is reported once per thread (or main timeline) in 10 minutes.
+- Not covered: rooms the spawner is not in, messages it cannot decrypt or that came while it was down, edits, direct
+  chats, commands to the spawner, plain names without a mention, and agents that are not its own.
+- A bot that is in the room but does not hear it is not reported either: a stopped one, or one mentioned outside its home
+  room in a room it only joined.
+
 ## Notices
 
 The spawner posts in a hand's home (the thread it was spawned in, else the room), with no mentions, so a notice wakes nobody:

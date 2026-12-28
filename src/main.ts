@@ -10,6 +10,7 @@
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { AbsentMentions } from './absent.js';
 import { SpawnerActions } from './actions.js';
 import { AGY_FAILURE, AgyRuntime } from './agy.js';
 import { queueCodex } from './codex.js';
@@ -208,6 +209,7 @@ async function main(): Promise<void> {
     (roomId) => link.roomLabel(roomId),
     handName,
     { onMessage: (m) => { codexWake?.onMessage(m); agyWake.onMessage(m); } },
+    new AbsentMentions(registry, notifier, (userId) => api.joinedRooms(userId)),
   );
 
   await actions.enqueue(() => reaper.reconcile());

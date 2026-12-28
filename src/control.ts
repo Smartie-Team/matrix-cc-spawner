@@ -105,6 +105,8 @@ export class MatrixControl {
     private readonly roomName: (roomId: string) => string | undefined,
     private readonly handName: (userId: string) => string | undefined,
     private readonly wake?: { onMessage(m: IncomingMessage): void },
+    /** Told of new room messages that are not commands: a mention of a hand that is not in the room. */
+    private readonly absent?: { onMessage(m: IncomingMessage, where: Where): void },
   ) {
     this.chain = new BotChain(config.botChainLimit ?? 0, (u) => u === me.userId || isResident(config, u));
   }
@@ -130,6 +132,7 @@ export class MatrixControl {
       }
       this.wake?.onMessage(m);
       if (this.actions.isHand(m.sender)) this.actions.noteActivity(m.sender, 'message', m.timestampMs);
+      if (!this.isCommand(m) && !this.isStale(m) && roomAllowed(m.roomId, this.config)) this.absent?.onMessage(m, this.whereOf(m));
       this.intake = this.intake
         .then(() => this.onMessage(m))
         .catch((err) => log(`message ${m.messageId}: ${(err as Error).stack ?? err}`));
@@ -145,6 +148,11 @@ export class MatrixControl {
     if (m.sender === this.me.userId || m.editOf !== undefined || m.undecryptable) return false;
     if (m.isPrivate) return m.body.trim() !== '';
     return startsWithMention(m, this.me);
+  }
+
+  /** It arrived while the spawner was not listening. */
+  private isStale(m: IncomingMessage): boolean {
+    return m.timestampMs < this.listeningSince() - STALE_GRACE_MS;
   }
 
   whereOf(m: IncomingMessage): Where {
@@ -164,7 +172,7 @@ export class MatrixControl {
     const invoker: Invoker = { userId: m.sender, name: m.senderName, kind: isResident(this.config, m.sender) ? 'resident' : 'user' };
     const where = this.whereOf(m);
 
-    if (m.timestampMs < this.listeningSince() - STALE_GRACE_MS) {
+    if (this.isStale(m)) {
       if (cmd.kind === 'spawn' || cmd.kind === 'stop') this.noteStale(where);
       return;
     }

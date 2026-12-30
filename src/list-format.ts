@@ -1,5 +1,5 @@
-import { roomLink } from './matrix.js';
-import type { BotEntry, Registry } from './registry.js';
+import { eventLink, roomLink } from './matrix.js';
+import { homeThread, type BotEntry, type Registry } from './registry.js';
 
 /**
  * One physical line, with registry text unable to introduce Markdown or
@@ -18,11 +18,12 @@ export function listCode(value: string): string {
   return /^[A-Za-z0-9%:-]+$/.test(value) ? `\`${value}\`` : listText(value);
 }
 
-/** The home room as a matrix.to link (Element shows it as a room pill). */
-export function listHome(e: Pick<BotEntry, 'roomId' | 'roomName'>): string {
+/** The home room as a matrix.to link (Element shows it as a room pill); with a thread as home, a link to that too. */
+export function listHome(e: Pick<BotEntry, 'roomId' | 'roomName' | 'home' | 'threadId'>): string {
   if (!e.roomId) return 'home unknown';
   const label = listText(e.roomName || e.roomId);
-  return `[${label}](${roomLink(e.roomId)})`;
+  const thread = homeThread(e);
+  return `[${label}](${roomLink(e.roomId)})${thread ? ` › [thread](${eventLink(e.roomId, thread)})` : ''}`;
 }
 
 export function relativeActivity(timestamp: string | undefined, now = Date.now()): string {

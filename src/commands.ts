@@ -2,9 +2,10 @@
  * Command grammar and validation (ported from cc-spawner).
  *
  * Text grammar, over the message body with leading @-mentions stripped:
- *   spawn <model> [name=<friendly>] [effort=<level>] [engine=<engine>] [from=<session>]
+ *   spawn <model> [name=<friendly>] [effort=<level>] [engine=<engine>] [from=<session>] [home=thread|room]
  *   rename <hand> <new-friendly-name>
  *   keep <hand> [off]
+ *   home <hand> thread|room
  *   model <hand> [<model>] [effort=<level>] [engine=claude]
  *   models                (also: help models)
  *   list [stopped]
@@ -21,11 +22,13 @@
  * The replies to `help` are in help.ts; every verb here must have an entry there.
  */
 export type Command =
-  | { kind: 'spawn'; model: string; friendly?: string; effort?: string; engine?: 'claude' | 'codex' | 'agy'; from?: string }
+  | { kind: 'spawn'; model: string; friendly?: string; effort?: string; engine?: 'claude' | 'codex' | 'agy'; from?: string; home?: 'room' | 'thread' }
   /** `anyClaudeId` (`engine=claude`): a Claude hand takes an id that names another engine's model. */
   | { kind: 'model'; target: string; model?: string; effort?: string; anyClaudeId?: boolean }
   | { kind: 'rename'; target: string; friendly: string }
   | { kind: 'keep'; target: string; off?: boolean }
+  /** What reaches the hand by itself: the thread the command is given in, or its whole room. */
+  | { kind: 'home'; target: string; home: 'room' | 'thread' }
   | { kind: 'models' }
   | { kind: 'list'; stopped?: boolean; bySize?: boolean; creator?: 'mine' | 'unknown' | string }
   | { kind: 'delete'; target: string; confirm?: boolean; forceLegacy?: boolean; legacyToken?: string }
@@ -464,6 +467,7 @@ function parseVerb(body: string): Command {
       let effort: string | undefined;
       let engine: 'claude' | 'codex' | 'agy' | undefined;
       let from: string | undefined;
+      let home: 'room' | 'thread' | undefined;
       for (const tok of tokens.slice(1)) {
         const kv = tok.match(/^([a-z]+)=(.*)$/);
         if (kv) {
@@ -475,6 +479,10 @@ function parseVerb(body: string): Command {
           else if (key === 'name') friendly = value;
           else if (key === 'effort') effort = value.toLowerCase();
           else if (key === 'model') model = value;
+          else if (key === 'home') {
+            if (value !== 'thread' && value !== 'room') return { kind: 'help', error: 'home must be thread or room' };
+            home = value;
+          }
           else if (key === 'from') {
             // A session id (UUID) or an absolute .jsonl path; actions check where it is.
             if (!/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\/[A-Za-z0-9._\/-]+\.jsonl)$/i.test(value)) {
@@ -496,7 +504,7 @@ function parseVerb(body: string): Command {
         const unknown = nonClaudeModelError(command.model);
         if (unknown) return { kind: 'help', error: unknown };
       }
-      return { ...command, ...(engine ? { engine } : {}), ...(from ? { from } : {}) };
+      return { ...command, ...(engine ? { engine } : {}), ...(from ? { from } : {}), ...(home ? { home } : {}) };
     }
     case 'model': {
       if (!tokens[1]) return { kind: 'help', error: 'model needs a hand — `model <hand> [<model>] [effort=...]`' };
@@ -531,6 +539,11 @@ function parseVerb(body: string): Command {
       const off = tokens[2]?.toLowerCase() === 'off';
       if (!tokens[1] || (tokens[2] && !off)) return { kind: 'help', error: 'keep needs a hand and optional off — `keep <name> [off]`' };
       return extra(3) ?? { kind: 'keep', target: tokens[1], ...(off ? { off } : {}) };
+    }
+    case 'home': {
+      const home = tokens[2]?.toLowerCase();
+      if (!tokens[1] || (home !== 'thread' && home !== 'room')) return { kind: 'help', error: 'home needs a hand and thread or room — `home <name> thread|room`' };
+      return extra(3) ?? { kind: 'home', target: tokens[1], home };
     }
     case 'models':
       return extra(1) ?? { kind: 'models' };

@@ -16,6 +16,9 @@ const link = (roomId: string) => `https://matrix.to/#/${encodeURIComponent(roomI
 test('homes: matrix.to room links, missing fields and escaped labels', () => {
   assert.equal(listHome({ roomId: ROOM, roomName: 'hands' }), `[hands](${link(ROOM)})`);
   assert.equal(listHome({ roomId: '', roomName: '' }), 'home unknown');
+  // A thread is shown when it is the home, not when it only gets the notices.
+  assert.equal(listHome({ roomId: ROOM, roomName: 'hands', home: 'thread', threadId: '$a/b' }), `[hands](${link(ROOM)}) › [thread](${link(ROOM)}/%24a%2Fb)`);
+  for (const home of [undefined, 'room'] as const) assert.equal(listHome({ roomId: ROOM, roomName: 'hands', home, threadId: '$a' }), `[hands](${link(ROOM)})`);
   assert.equal(listHome({ roomId: '', roomName: 'hands' }), 'home unknown');
   // An unnamed room is shown by its id, as text that cannot become a pill or link.
   assert.equal(listHome({ roomId: ROOM, roomName: '' }), `[&#33;AbC-d&#95;e&#58;smartie.team](${link(ROOM)})`);

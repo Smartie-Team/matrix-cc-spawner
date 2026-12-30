@@ -7,12 +7,20 @@ import type { BotEntry } from './registry.js';
 import type { Tmux } from './tmux.js';
 
 export interface DeletionPath { kind: 'hand dir' | 'workDir'; path: string; root: string; recursive?: boolean; identities?: DirectoryIdentity[]; legacy?: boolean; snapshot?: { dev: number; ino: number } }
-export interface CheckedDeletionPath extends DeletionPath { exists: boolean; kept?: boolean }
+export interface CheckedDeletionPath extends DeletionPath {
+  exists: boolean; kept?: boolean;
+  /** The workDir path is a symbolic link to this hand's own attested folder: only the link is removed. */
+  link?: { dev: number; ino: number; target: string };
+}
 
 // Validate the ENTIRE plan before removing anything. Never follow a symlink,
 // including an intermediate component or a link inside the directory tree.
 // Missing paths are safe only when their existing ancestors pass the same checks
 // (failed provisioning and retries after partial filesystem cleanup).
+// One link may go: a workDir path that is ITSELF a link, of this user, straight to
+// a folder inside the same root that carries this hand's creation attestation (its
+// workspace was moved and linked back). The link is unlinked; its target is kept.
+// The spawner makes no links, so nothing less proves that a link is this hand's.
 export const DELETE_PATHS_JS = DIRECTORY_OWNER_JS + String.raw`
 const fs = require('node:fs'), path = require('node:path');
 const [plan, remove, protectedRoots, references = []] = JSON.parse(process.argv[1]);
@@ -57,7 +65,7 @@ try {
   function tree(p, dev) {
     const st = fs.lstatSync(p);
     protect(st);
-    if (st.isSymbolicLink()) throw refuse('symlink refused');
+    if (st.isSymbolicLink()) throw refuse('symlink refused (a link inside the directory)');
     if (st.dev !== dev) throw refuse('mount point refused (different device)');
     if (st.isDirectory()) for (const name of fs.readdirSync(p)) tree(path.join(p, name), dev);
   }
@@ -86,7 +94,26 @@ try {
     finally { fs.closeSync(fd); }
     fs.rmdirSync(target);
   }
-  function removeDir(dir, dev, recursive, identities, snapshot) {
+  // Null unless the link at p is this hand's own (see above); throws nothing about it.
+  function ownLink(p, st, root, dev, identities) {
+    try {
+      if (st.uid !== process.getuid() || st.dev !== dev) return null;
+      // One hop, spelled canonically: no chain and no linked ancestor on the way.
+      const target = path.resolve(path.dirname(p), fs.readlinkSync(p));
+      if (fs.realpathSync(p) !== target || !inside(root, target)) return null;
+      const fd = fs.openSync(target, flags);
+      try { if (fs.fstatSync(fd).dev !== dev || !ownerMatches(fd, identities)) return null; }
+      finally { fs.closeSync(fd); }
+      return {dev: st.dev, ino: st.ino, target};
+    } catch { return null; }
+  }
+  function removeLink(parent, name, link) {
+    const target = '/proc/self/fd/' + parent + '/' + name;
+    const st = fs.lstatSync(target);
+    if (!st.isSymbolicLink() || !matches(st, [link])) throw refuse('directory changed since preview');
+    fs.unlinkSync(target); // Never follows; fails on a directory.
+  }
+  function inParent(dir, remove) {
     let fd = fs.openSync(path.parse(dir).root, flags);
     try {
       const parts = dir.slice(path.parse(dir).root.length).split(path.sep);
@@ -95,7 +122,7 @@ try {
         fs.closeSync(fd); fd = next;
       }
       if (fs.realpathSync('/proc/self/fd/' + fd) !== path.dirname(dir)) throw refuse('parent moved during removal');
-      removeAt(fd, parts[parts.length - 1], dev, recursive, identities, snapshot);
+      remove(fd, parts[parts.length - 1]);
     } finally { fs.closeSync(fd); }
   }
   const checked = plan.map(p => {
@@ -104,18 +131,22 @@ try {
     let ancestor = path.parse(path.resolve(p.root)).root;
     for (const part of path.resolve(p.root).slice(ancestor.length).split(path.sep).filter(Boolean)) {
       ancestor = path.join(ancestor, part);
-      if (fs.lstatSync(ancestor).isSymbolicLink()) throw refuse('symlink refused');
+      if (fs.lstatSync(ancestor).isSymbolicLink()) throw refuse('symlink refused (a parent directory is a link)');
     }
     const root = fs.realpathSync(p.root), lexicalRoot = path.resolve(p.root), dir = path.resolve(p.path);
     if (!inside(lexicalRoot, dir)) throw refuse('path must be strictly inside its root');
     const dev = fs.lstatSync(root).dev;
-    let current = lexicalRoot, exists = true;
+    let current = lexicalRoot, exists = true, link = null;
     for (const part of path.relative(lexicalRoot, dir).split(path.sep)) {
       current = path.join(current, part);
       if (!exists) continue;
       try {
         const st = fs.lstatSync(current);
-        if (st.isSymbolicLink()) throw refuse('symlink refused');
+        if (st.isSymbolicLink()) {
+          if (current !== dir) throw refuse('symlink refused (a parent directory is a link)');
+          if (p.kind === 'workDir' && !p.legacy) link = ownLink(current, st, root, dev, p.identities);
+          if (!link) throw refuse('symlink refused (the path itself is a link)');
+        }
         if (st.dev !== dev) throw refuse('mount point refused (different device)');
       }
       catch(e) { if (e.code !== 'ENOENT') throw e; exists = false; }
@@ -140,6 +171,7 @@ try {
         line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8))));
       if (mounts.some(m => m === dir || inside(dir, m))) throw refuse('mount point refused (different device)');
     }
+    if (link) return {...p, recursive: false, exists, dev, kept: false, link};
     if (exists) {
       if (!fs.lstatSync(dir).isDirectory()) throw refuse('not a directory');
       const fd = fs.openSync(dir, flags);
@@ -160,6 +192,7 @@ try {
   });
   // Identity checks can downgrade a descendant after the plan was assembled.
   for (const p of checked) {
+    if (p.link) continue; // Nothing below a link is touched.
     rootKind = p.kind === 'hand dir' ? 'hand dir' : 'workDir';
     if (checked.some(child => !child.recursive && (path.resolve(child.path) === path.resolve(p.path) ||
       inside(path.resolve(p.path), path.resolve(child.path))))) {
@@ -178,7 +211,9 @@ try {
       if (p.exists && !p.kept) {
         try {
           if (checked.some(child => child.kept && inside(dir, path.resolve(child.path)))) { p.kept = true; continue; }
-          removeDir(dir, p.dev, Boolean(p.recursive), p.identities, p.snapshot); removed.push(dir);
+          inParent(dir, (fd, name) => p.link ? removeLink(fd, name, p.link)
+            : removeAt(fd, name, p.dev, Boolean(p.recursive), p.identities, p.snapshot));
+          removed.push(dir);
         }
         catch(e) {
           if (e.code === 'UNATTESTED') { p.recursive = false; p.kept = true; }
@@ -200,7 +235,8 @@ export async function deletionPaths(host: AgentHost, cfg: SpawnerConfig, plan: D
   if (result.error) {
     // Validate even successful-exec error output before rendering it to Matrix.
     const e = result.error;
-    const causes = ['filesystem', 'symlink refused', 'mount point refused (different device)',
+    const causes = ['filesystem', 'symlink refused (a parent directory is a link)', 'symlink refused (the path itself is a link)',
+      'symlink refused (a link inside the directory)', 'mount point refused (different device)',
       'symlink refused during removal', 'mount point refused during removal (different device)',
       'parent moved during removal', 'unsafe path', 'path must be strictly inside its root',
       'path escapes root', 'refusing to delete a configured root', 'not a directory',
@@ -365,8 +401,9 @@ async function helperExec<T>(exec: () => Promise<T>, stage = 'process'): Promise
   }
 }
 
-/** Reuse tmux's fail-closed absence check, then look for surviving processes. */
-export async function handStopped(host: AgentHost, tmux: Tmux, cfg: SpawnerConfig, entries: readonly BotEntry[]): Promise<boolean> {
+/** Reuse tmux's fail-closed absence check, then look for surviving processes. `alsoDirs`: where a linked
+ *  workDir really is, since a process's cwd names that folder and not the link. */
+export async function handStopped(host: AgentHost, tmux: Tmux, cfg: SpawnerConfig, entries: readonly BotEntry[], alsoDirs: string[] = []): Promise<boolean> {
   if (entries.some(e => ['alive', 'provisioning', 'cleanup'].includes(e.status))) return false;
   if (await helperExec(() => tmux.hasSession(entries[0].tmuxSession), 'tmux')) return false;
   const fail = (cause: string): never => { console.warn('[liveness] ' + cause); throw new ProcessLivenessError(`process liveness check failed (${cause})`); };
@@ -379,7 +416,8 @@ export async function handStopped(host: AgentHost, tmux: Tmux, cfg: SpawnerConfi
   const firstLaunch = Math.min(...entries.map(e => Date.parse(e.spawnedAt)));
   const notBefore = cfg.livenessIgnoreOlderProcesses && Number.isFinite(firstLaunch) ? [String(firstLaunch)] : [];
   const { stdout } = await helperExec(() => host.exec(cfg.nodeBin, ['-e', HAND_PROCESSES_JS,
-    JSON.stringify(entries.map(({ handDir, workDir, sessionId }) => ({ handDir, workDir, implicitWorkDir: workDir ? undefined : cfg.projectDir, sessionId }))), JSON.stringify(panes), ...notBefore]));
+    JSON.stringify([...entries.map(({ handDir, workDir, sessionId }) => ({ handDir, workDir, implicitWorkDir: workDir ? undefined : cfg.projectDir, sessionId })),
+      ...alsoDirs.map(workDir => ({ workDir }))]), JSON.stringify(panes), ...notBefore]));
   let result;
   try { result = JSON.parse(stdout); } catch { return fail('invalid-response'); }
   if (typeof result === 'boolean') return !result;

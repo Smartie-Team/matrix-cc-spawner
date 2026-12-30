@@ -47,7 +47,7 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
       'Name: 1–24 letters, digits or `-`. Without one you get a random name.',
       'Effort: how hard it thinks; kept when the hand comes back. `effort=default` clears it.',
       'Engine: `claude`, `codex` or `agy`. Normally the model name picks it. A Claude id that names an agy or Codex model (`claude-neon-4`) is refused; `engine=claude` launches it anyway.',
-      'Spawn from a room, not a direct chat: that room becomes the hand\'s home. From a thread, the hand says hi and gets its notices in that thread.',
+      'Spawn from a room, not a direct chat: that room becomes the hand\'s home. From a thread, that thread becomes its home: only messages there reach it by themselves. `home=room` makes it hear the whole room; see `help home`.',
       '`from=<session id | .jsonl path>`, with a new name: a hand that starts as a fork of an earlier Claude Code or Codex conversation; the original is not touched.',
       'A stopped hand\'s name (or its target from `list stopped`) brings it back here, with its conversation if that is still saved. You may give a new model of the same engine.',
     ],
@@ -125,6 +125,18 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
       '`off` removes the mark. It survives `stop`, `rename` and coming back; `list` shows it.',
     ],
     examples: ['keep scout', 'keep scout off'],
+  },
+  {
+    name: 'home',
+    summary: 'choose what reaches a hand by itself: one thread, or its whole room',
+    usage: 'home <name> thread|room',
+    details: [
+      '`thread`: send it in the thread that should be its home, in the hand\'s room. Mentions elsewhere in the room no longer reach it; it can still read the room when it needs to.',
+      '`room`: mentions anywhere in the room wake it, and the rest reaches it as context.',
+      'Direct chats are not affected. It survives `stop` and coming back; `list` shows it.',
+      'Coming back from another thread makes that thread its home; to move it to another room, bring it back there with `spawn`.',
+    ],
+    examples: ['home scout thread', 'home scout room'],
   },
   {
     name: 'show', aliases: ['request', 'refresh'],

@@ -18,12 +18,13 @@ Mention the spawner (its pill: type `@CC` and pick it) at the **start** of a mes
 room it is in — or write to it in a direct chat, where no mention is needed:
 
 ```
-@CC Spawner spawn opus-5-6 [name=scout] [effort=high]   # home = this room
+@CC Spawner spawn opus-5-6 [name=scout] [effort=high]   # home = this room, or this thread; [home=thread|room]
 @CC Spawner spawn gpt-6.2-sol name=scout2               # a Codex hand (gpt-* or engine=codex)
 @CC Spawner spawn neon-4 name=atlas                     # an agy hand, where agyHome is set up
 @CC Spawner model scout [opus-5-6] [effort=medium]      # live switch; omit model to list
 @CC Spawner rename scout Pathfinder
 @CC Spawner keep scout [off]                            # never closed for being idle
+@CC Spawner home scout thread|room                      # what reaches it by itself: this thread, or its room
 @CC Spawner interrupt scout                             # end its turn; hand and conversation stay
 @CC Spawner models | list | list stopped [mine|by=@user:server|by=unknown] [by size]
 @CC Spawner stop scout                                  # identity and conversation are kept
@@ -38,7 +39,31 @@ exactly one hand is blocked on a dialog, `@CC Spawner 2` / `yes` / `esc` answers
 
 `help` is a short overview; `help <command>` and `help engines` have the details.
 
-`list` is a Markdown table (Element renders it); homes are room links.
+`list` is a Markdown table (Element renders it); homes are room links, with a link to the thread when that is the home.
+
+`delete` never follows a symbolic link. It refuses a plan with one in it and says where: a parent directory, the path
+itself, or inside the directory. The one exception is a workDir path that is itself a link straight to a folder inside
+`workRoot` that carries this hand's own creation mark (the workspace was moved and linked back): the link is removed, the
+folder it points to is kept.
+
+### Home: a room or a thread
+
+What reaches a hand without it looking:
+
+| | `room` | `thread` |
+|---|---|---|
+| wakes it | mentions anywhere in the home room, threads included | mentions in that thread only |
+| held as context (Claude) | the rest of the room | the rest of that thread |
+| direct chats | yes | yes |
+
+- A hand spawned in a thread has that thread as its home, one spawned in the main timeline the room; `home=room` or
+  `home=thread` on `spawn` says otherwise. Hands from before this setting keep the room.
+- `home <name> thread`, sent in the thread, makes that thread the home; `home <name> room` gives the whole room back. The
+  thread must be in the hand's home room. Same rights as `rename`. It applies at once to a running hand (a Claude hand's
+  Matrix connection restarts for a moment; context held for its next wake is dropped) and to a stopped one when it is back.
+- It can still read the room and its other threads with its Matrix tools.
+- A revival keeps the kind of home. From another thread, that thread becomes the home; from the main timeline of the same
+  room a hand keeps its thread; in another room's main timeline it has that room.
 
 ## Encryption: agents read the room's earlier messages
 
@@ -75,7 +100,7 @@ says where the bot is.
 - Not covered: rooms the spawner is not in, messages it cannot decrypt or that came while it was down, edits, direct
   chats, commands to the spawner, plain names without a mention, and agents that are not its own.
 - A bot that is in the room but does not hear it is not reported either: a stopped one, or one mentioned outside its home
-  room in a room it only joined.
+  room in a room it only joined, or outside its home thread.
 
 ## Notices
 
@@ -109,11 +134,12 @@ symlink out, is refused; the engine must match.
 | Matrix channel | [matrix-mcp](https://github.com/The-Glassy/matrix-mcp) as an MCPL server under the [mcpl-cc-bridge](https://github.com/anima-research/mcpl-cc-bridge) plugin: mentions, replies and direct chats wake it, other room traffic is held as context | the same matrix-mcp as a plain MCP server (tools only); the spawner queues every home-room mention into the session (`codex queue`) |
 | E2EE | its own device and store (`<handsDir>/<tmux>/matrix-store`), cross-signed by its own account | same |
 
-- **Home** is the room it was spawned in. `spawn <model> name=<hand>` in another room revives
+- **Home** is the room or the thread it was spawned in ([above](#home-a-room-or-a-thread)). `spawn <model> name=<hand>` in another room revives
   it there (rehome), keeping its user, workspace and conversation.
 - **Threads**: the spawner answers a command in the thread it was given in. A hand spawned or
   revived from a thread introduces itself there, and notices about it go there. Each thread of the
   home room is a channel of its own for the hand, which answers in the thread it was asked in.
+  With a thread as home the bridge admits only that thread's channel and direct chats (`openChannelsOnly`).
   Its matrix-mcp admits only the home room, its threads, direct chats and rooms the hand opens
   (`MATRIX_MCPL_ONLY_ROOMS`); the bridge's `openChannelsOnly` could not, because it needs every
   channel listed in advance.

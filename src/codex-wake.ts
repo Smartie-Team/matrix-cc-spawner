@@ -1,4 +1,4 @@
-import type { BotEntry, Registry } from './registry.js';
+import { inHome, type BotEntry, type Registry } from './registry.js';
 import type { IncomingMessage } from './mcpl-client.js';
 import type { Notifier } from './notifier.js';
 import { QUEUE_FAILURE } from './codex.js';
@@ -7,13 +7,13 @@ import { QUEUE_FAILURE } from './codex.js';
 export type WakeEngine = 'codex' | 'agy';
 
 /**
- * Is this home-room message addressed to the hand the spawner wakes (Codex, agy)? Its intentional
+ * Is this message, in the hand's home (its room, or one thread), addressed to the hand the spawner wakes (Codex, agy)? Its intentional
  * mentions say so; a client that sends none (old clients) names the hand's id
  * or display name at a word boundary — the rule matrix-mcp applies for a
  * Claude hand. The spawner reads the message decrypted, as a room member.
  */
 export function addressed(e: BotEntry, m: IncomingMessage, displayName?: string, engine: WakeEngine = 'codex'): boolean {
-  if (e.engine !== engine || e.status !== 'alive' || m.roomId !== e.roomId || m.sender === e.botUserId || m.undecryptable || m.editOf) return false;
+  if (e.engine !== engine || e.status !== 'alive' || !inHome(e, m) || m.sender === e.botUserId || m.undecryptable || m.editOf) return false;
   if (m.mentionedUserIds !== undefined) return m.mentionedUserIds.includes(e.botUserId);
   const text = m.body.toLowerCase();
   const local = e.botUserId.slice(1, e.botUserId.indexOf(':'));
@@ -54,6 +54,8 @@ export class CodexWake {
   onMessage(m: IncomingMessage): void {
     for (const e of [...this.registry.alive(), ...(this.registry.provisioning?.() ?? [])]) {
       if (e.engine !== this.engine || m.roomId !== e.roomId || m.sender === e.botUserId) continue;
+      // A hand still starting has its old home on record: addressed() decides once it is up.
+      if (e.status === 'alive' && !inHome(e, m)) continue;
       if (e.status === 'provisioning' && !this.startup.has(e)) {
         let resolve!: () => void;
         const promise = new Promise<void>((r) => { resolve = r; });

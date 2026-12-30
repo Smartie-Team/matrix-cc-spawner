@@ -40,7 +40,7 @@ import {
 } from './commands.js';
 import type { SpawnerConfig } from './config.js';
 import { helpReply } from './help.js';
-import { buildCodexPrompt, buildResumePrompt, buildSeedPrompt, writeHandFiles, handPaths, type HandPaths } from './handfiles.js';
+import { buildCodexPrompt, buildResumePrompt, buildSeedPrompt, renderBridgeConfig, writeHandFiles, handPaths, type HandPaths } from './handfiles.js';
 import { releaseCodexQueue, type Released } from './codex-release.js';
 import type { AgentHost } from './host.js';
 import type { ClaudeLauncher } from './launcher.js';
@@ -50,7 +50,7 @@ import { readWorkScreen } from './progress.js';
 import type { Provisioner } from './provision.js';
 import { LiveModelSwitcher } from './model-switch.js';
 import { DialogChangedError, injectAnswer, parseAnswerSpec, parseDialogPane, PartialAnswerError, sameDialog, type PaneDialog } from './question.js';
-import type { BotEntry, Registry } from './registry.js';
+import { homeThread, type BotEntry, type Registry } from './registry.js';
 import type { Tmux } from './tmux.js';
 import { answeredFromChat, HandPaneError, type TranscriptWatcher } from './transcript-watch.js';
 
@@ -125,7 +125,7 @@ function formatDuration(seconds: number): string {
 }
 
 const KEPT_OPEN = ' · 📌 stays open';
-const home = (e: Pick<BotEntry, 'roomName' | 'roomId'>) => listHome(e);
+const home = (e: Pick<BotEntry, 'roomName' | 'roomId' | 'home' | 'threadId'>) => listHome(e);
 
 export class SpawnerActions {
   private legacyDeletes = new Map<string, { token: string; signature: string; expires: number }>();
@@ -169,6 +169,8 @@ export class SpawnerActions {
         return { content: await this.rename(inv, cmd.target, cmd.friendly) };
       case 'keep':
         return { content: this.keep(inv, cmd.target, cmd.off) };
+      case 'home':
+        return { content: await this.setHome(inv, cmd.target, cmd.home) };
       case 'models':
         return { content: modelsListing() + (this.d.config.codexEnabled === false ? '\n\nCodex (`gpt-*`) is not enabled on this host.' : '') +
           (this.d.config.agyHome ? '' : '\n\nagy (`gemini-*`) is not set up on this host.') };
@@ -314,6 +316,14 @@ export class SpawnerActions {
     }
 
     const rehome = prior && prior.roomId !== where.roomId;
+    // Its home: as asked; else a hand that comes back keeps the kind it had, and a new one takes the thread it
+    // is called from. Coming back from a thread moves a thread home there (as `threadId` always followed it);
+    // from the same room's main timeline it keeps its thread, and in another room without one it has the room.
+    const wanted = cmd.home ?? (prior ? prior.home ?? 'room' : where.threadId ? 'thread' : 'room');
+    const threadId = where.threadId ?? (wanted === 'thread' && prior && !rehome ? homeThread(prior) : undefined);
+    if (cmd.home === 'thread' && !threadId) return '`home=thread` works only in a thread: spawn from the thread that should be its home. Nothing was started.';
+    const nextHome: 'thread' | 'room' = wanted === 'thread' && threadId ? 'thread' : 'room';
+    const homeChange = prior && homeThread(prior) !== homeThread({ home: nextHome, threadId });
     // Legacy entries may store a raw short name (`fable-5-2`): reviving onto
     // its resolved id is a repair, not a model change.
     const modelChange = prior && resolveModel(prior.model) !== cmd.model;
@@ -334,7 +344,7 @@ export class SpawnerActions {
       if (engine === 'agy' || (prior.engine ?? inferEngine(prior.model)) === 'agy') return 'Cannot change engine: agy, Claude and Codex sessions are incompatible. Spawn a new hand with a different name instead.';
       return 'Cannot change engine: Claude and Codex sessions are incompatible. Spawn a new hand with a different name instead.';
     }
-    if (prior && (modelChange || rehome) && !this.canControl(inv, prior)) return this.ownerRefusal(prior);
+    if (prior && (modelChange || rehome || homeChange) && !this.canControl(inv, prior)) return this.ownerRefusal(prior);
 
     // Effort is not part of the identity: kept from the prior launch unless
     // overridden; `effort=default` clears it.
@@ -374,7 +384,8 @@ export class SpawnerActions {
       tmuxSession: shortName,
       roomName: prior?.roomName ?? where.roomName,
       roomId: prior?.roomId ?? where.roomId,
-      threadId: prior ? prior.threadId : where.threadId,
+      threadId: prior ? prior.threadId : threadId,
+      home: prior ? prior.home : nextHome,
       handDir: paths.dir,
       handDirReady: false,
       workDir,
@@ -397,7 +408,7 @@ export class SpawnerActions {
     registry.add(entry);
 
     // Destination is staged: failed revivals must still resolve at the old home.
-    const destination = { roomName: where.roomName, roomId: where.roomId, threadId: where.threadId };
+    const destination = { roomName: where.roomName, roomId: where.roomId, threadId, home: nextHome } as const;
     const displayName = matrixDisplayName({ personaName, suffix: entry.suffix, friendlyName: entry.friendlyName, engine, model: cmd.model });
     const savedFiles = new Map<string, Buffer | undefined>();
     let filesTouched = false;
@@ -446,7 +457,7 @@ export class SpawnerActions {
 
       const seedCtx = {
         personaName: displayName, userId: bot.userId, roomName: where.roomName, roomId: where.roomId, realm: this.d.realm,
-        ...(where.threadId ? { threadId: where.threadId, threadName: where.threadName } : {}),
+        ...(threadId ? { threadId, threadName: where.threadId ? where.threadName : undefined, home: nextHome } : {}),
         ...(fork ? { forkedFrom: `${fork.engine === 'codex' ? 'Codex' : 'Claude Code'} session ${fork.id}` } : {}),
       };
       let seed = canResume
@@ -482,7 +493,7 @@ export class SpawnerActions {
       }
       const creds = await this.d.provisioner.credentials(bot.userId, recorded, displayName);
       const terms = termsOf(cfg);
-      const handFiles = await writeHandFiles(this.d.host, cfg, shortName, where.roomId, creds, applyTerms(seed, terms), prior?.handDir);
+      const handFiles = await writeHandFiles(this.d.host, cfg, shortName, where.roomId, creds, applyTerms(seed, terms), prior?.handDir, homeThread(destination));
       // Its device is published and cross-signed before it joins (members' clients then share
       // new room keys with it); then it joins, and gets the room's earlier keys (MSC4268).
       await this.d.prepareDevice?.(handFiles);
@@ -555,7 +566,8 @@ export class SpawnerActions {
         ? `${modelLabel({ model: cmd.model, effort })} requested, not confirmed` + (engine === 'agy' ? this.agyIdNote(entry) : '')
         : modelLabel(entry) + (engine === 'agy' ? this.agyIdNote(entry) : engine === 'claude' ? ` — ${this.claudeModelNote(entry.model)}` : '');
       const runsIn = engine === 'agy' ? `agy acp process \`${shortName}\`` : `tmux \`${shortName}\``;
-      const note = (result.warning ? `\n⚠️ ${result.warning}` : '') + modelWarning + historyNote;
+      const hears = nextHome === 'thread' ? `\nOnly its home thread reaches it by itself; \`home ${registry.commandTarget(entry)} room\` makes it hear the whole room.` : '';
+      const note = hears + (result.warning ? `\n⚠️ ${result.warning}` : '') + modelWarning + historyNote;
       if (canResume) {
         return `Revived **${entry.personaName}** (${entry.botUserId}, ${label}) in ${runsIn} — same identity **and** same conversation; it is catching up on ${home(entry)}.${note}`;
       }
@@ -626,7 +638,7 @@ export class SpawnerActions {
   }
 
   private ownerRefusal(entry: BotEntry): string {
-    return `Only this hand's creator (${entry.spawnedBy?.userId ?? 'unknown'}) or ${this.ownerDescription()} may rename it, mark it to stay open, rehome or change its model, send raw keys, interrupt it, or answer permission prompts when creatorOnlyControls is enabled.`;
+    return `Only this hand's creator (${entry.spawnedBy?.userId ?? 'unknown'}) or ${this.ownerDescription()} may rename it, mark it to stay open, change its home, rehome or change its model, send raw keys, interrupt it, or answer permission prompts when creatorOnlyControls is enabled.`;
   }
 
   private async rename(inv: Invocation, target: string, friendly: string): Promise<string> {
@@ -672,6 +684,38 @@ export class SpawnerActions {
     registry.update(entry, { keepOpen: off ? undefined : true });
     return off ? `**${entry.personaName}** is no longer marked to stay open: it is closed when idle, like any other hand.`
       : `**${entry.personaName}** stays open: it is not closed for being idle. \`keep ${registry.commandTarget(entry)} off\` undoes this.`;
+  }
+
+  /** `home <hand> thread|room`. Codex and agy hands are woken by the spawner, which reads the record; a running
+   *  Claude hand is fed by its own bridge, which reconnects when its config file changes. */
+  private async setHome(inv: Invocation, target: string, to: 'room' | 'thread'): Promise<string> {
+    const { registry, config: cfg, host } = this.d;
+    const entry = registry.matchingHands(target)[0];
+    if (!entry) return `No hand matches \`${target}\` — try \`list\` or \`list stopped\`.`;
+    if (!this.canControl(inv, entry)) return this.ownerRefusal(entry);
+    if (entry.status === 'provisioning' || entry.status === 'cleanup') return 'Cannot change the home of a hand that is starting or being cleaned up — try again later; nothing was changed.';
+    const where = inv.where;
+    let threadId = entry.threadId;
+    if (to === 'thread') {
+      if (where.kind !== 'room' || !where.threadId) return `\`home ${registry.commandTarget(entry)} thread\` works only in a thread: send it in the thread that should be its home. Nothing was changed.`;
+      if (where.roomId !== entry.roomId) return `This thread is in another room; **${entry.personaName}** lives in ${home(entry)}. To move it here, \`stop\` it and \`spawn\` it from here with its name. Nothing was changed.`;
+      threadId = where.threadId;
+    }
+    const next = { home: to, threadId } as const;
+    if (homeThread(entry) === homeThread(next)) return `The home of **${entry.personaName}** is already ${to === 'thread' ? 'this thread' : 'the whole room'}: ${home(entry)}.`;
+    if (entry.status === 'alive' && (entry.engine ?? inferEngine(entry.model)) === 'claude') {
+      const p = handPaths(cfg.handsDir, entry.tmuxSession, entry.handDir);
+      try {
+        await host.writeFile(p.bridgeConfig, JSON.stringify(renderBridgeConfig(cfg, entry.roomId, p, homeThread(next)), null, 2) + '\n', 0o600);
+      } catch (err) {
+        log(`home ${entry.tmuxSession}: ${(err as Error).message}`);
+        return `Could not write the Matrix settings of **${entry.personaName}**; its home is unchanged on record. Try again.`;
+      }
+    }
+    registry.update(entry, next);
+    return to === 'thread'
+      ? `The home of **${entry.personaName}** is now this thread: ${home(entry)}. Only messages here reach it by themselves; the rest of the room does not, mentions included. \`home ${registry.commandTarget(entry)} room\` undoes this.`
+      : `The home of **${entry.personaName}** is now the whole room: ${home(entry)}. Mentions anywhere in it wake it.`;
   }
 
   /** The display name the hand should carry now. An agy hand on agy's
@@ -921,7 +965,8 @@ ${rawPreview}`;
       const checked = await deletionPaths(host, cfg, plan, false, references);
       if (checked.error) return `Cannot delete: ${checked.error}; nothing was changed.
 ${rawPreview}`;
-      if (!(await handStopped(host, tmux, cfg, history))) return 'Cannot delete: hand must be STOPPED (no live tmux session or running process); nothing was changed.';
+      const linked = checked.paths!.flatMap(p => p.link ? [p.link.target] : []);
+      if (!(await handStopped(host, tmux, cfg, history, linked))) return 'Cannot delete: hand must be STOPPED (no live tmux session or running process); nothing was changed.';
       const bots = [...new Set(history.filter(e => (forceLegacy || e.botCreatedBySpawner === true) && e.botUserId !== '').map(e => e.botUserId))];
       // Never deactivate an identity referenced by another hand.
       if (registry.all().some(e => e.tmuxSession !== entry.tmuxSession && bots.includes(e.botUserId))) {
@@ -930,7 +975,7 @@ ${rawPreview}`;
       }
       const previewFor = (paths: CheckedDeletionPath[]) => [
         `* Registry: all ${history.length} entry/entries for tmux \`${entry.tmuxSession}\`.`,
-        ...paths.map(p => `* ${p.kind}: ${JSON.stringify(p.path)}${p.exists ? p.kept ? ' (kept: not created by this hand)' : p.recursive ? ' (remove directory and contents)' : ' (remove empty directory only)' : ' (already absent; nothing to remove)'}.`),
+        ...paths.map(p => `* ${p.kind}: ${JSON.stringify(p.path)}${p.link ? ` (remove only this link; the folder it points to is kept: ${JSON.stringify(p.link.target)})` : p.exists ? p.kept ? ' (kept: not created by this hand)' : p.recursive ? ' (remove directory and contents)' : ' (remove empty directory only)' : ' (already absent; nothing to remove)'}.`),
         ...(!history.every(e => e.workDir) ? [`* workDir: ${JSON.stringify(cfg.projectDir)} (not recorded; legacy projectDir is kept).`] : []),
         bots.length ? `* Matrix user retired (leaves its rooms, every device logged out): ${bots.join(', ')} (${forceLegacy ? 'explicit legacy override' : 'recorded as spawner-created'}).` : '* Matrix user retirement: none (no recorded spawner-created user; existing user kept).',
       ].join('\n');
@@ -955,9 +1000,9 @@ Nothing changed. Confirm within 5 minutes with \`delete ${registry.commandTarget
 
       // Revalidate immediately before deletion; keep the registry on filesystem
       // failure so a partial cleanup can be retried. Bot failure is non-fatal.
-      if (!(await handStopped(host, tmux, cfg, history))) return 'Cannot delete: hand is no longer stopped; nothing was changed.';
+      if (!(await handStopped(host, tmux, cfg, history, linked))) return 'Cannot delete: hand is no longer stopped; nothing was changed.';
       const cleanup = await deletionPaths(host, cfg, forceLegacy ? checked.paths! : plan, true, references);
-      for (const path of cleanup.removed) log(`delete ${entry.tmuxSession}: removed directory ${JSON.stringify(path)}`);
+      for (const path of cleanup.removed) log(`delete ${entry.tmuxSession}: removed ${cleanup.paths?.some(p => p.link && resolve(p.path) === path) ? 'link' : 'directory'} ${JSON.stringify(path)}`);
       if (cleanup.error) return `Deletion incomplete: ${cleanup.error}. Registry kept for retry; ${cleanup.removed.length} directory/directories removed.`;
       for (const p of cleanup.paths!.filter(p => !p.exists)) log(`delete ${entry.tmuxSession}: directory already absent ${JSON.stringify(p.path)}`);
       const warnings: string[] = [];

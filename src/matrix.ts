@@ -72,6 +72,11 @@ export function roomLink(roomId: string): string {
   return `https://matrix.to/#/${encodeURIComponent(roomId)}`;
 }
 
+/** A permalink to one message, e.g. a thread's root. */
+export function eventLink(roomId: string, eventId: string): string {
+  return `${roomLink(roomId)}/${encodeURIComponent(eventId)}`;
+}
+
 export function userLink(userId: string): string {
   return `https://matrix.to/#/${encodeURIComponent(userId)}`;
 }

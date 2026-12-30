@@ -39,8 +39,12 @@ export interface BotEntry {
    *  what the room was called then (for lists and messages). */
   roomName: string;
   roomId: string;
-  /** The thread it was spawned (or last revived) from: notices about it go there. Absent: the main timeline. */
+  /** The thread it was spawned (or last revived) from, or was given as its home: notices about it go there.
+   *  Absent: the main timeline. */
   threadId?: string;
+  /** `thread`: only messages of `threadId` reach it by themselves. `room`, or absent (records from before
+   *  this field): the whole room does. */
+  home?: 'room' | 'thread';
   /** Per-hand files: Matrix credentials and E2EE store, bridge config, seed. */
   handDir: string;
   /** True only after writing files into a directory exclusively created by us. */
@@ -113,6 +117,18 @@ export interface BotEntry {
     effort?: string;
     postedAt: string;
   };
+}
+
+/** The one thread that reaches the hand by itself; undefined when the whole room does. */
+export function homeThread(e: Pick<BotEntry, 'home' | 'threadId'>): string | undefined {
+  return e.home === 'thread' ? e.threadId : undefined;
+}
+
+/** Is this message part of the hand's home: its room or, with a thread as home, that thread (its root and replies)? */
+export function inHome(e: Pick<BotEntry, 'roomId' | 'home' | 'threadId'>, m: { roomId: string; messageId: string; threadId?: string }): boolean {
+  if (m.roomId !== e.roomId) return false;
+  const thread = homeThread(e);
+  return thread === undefined || m.threadId === thread || m.messageId === thread;
 }
 
 /** The display name, or nothing for a record it cannot be derived from. */

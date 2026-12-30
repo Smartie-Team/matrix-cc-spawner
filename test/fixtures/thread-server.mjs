@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 
 const ROOM = 'matrix:!home:test';
 const THREAD = `${ROOM}/thread:$root`;
+const OTHER = `${ROOM}/thread:$other`;
 let next = 100;
 const waiting = new Map();
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
@@ -31,6 +32,15 @@ async function play() {
       message(ROOM, 'main', ['chat:addressed', 'chat:mention']),
       message(THREAD, 'threaded', ['chat:addressed', 'chat:mention', 'chat:thread']),
       message(THREAD, 'chatter', ['chat:ambient', 'chat:thread']),
+    ],
+  });
+  if (!process.env.OTHER_THREAD) return;
+  await request('channels/changed', { added: [channel(OTHER, 'Team › Lunch?', { initiallyOpen: true })] });
+  await request('channels/incoming', {
+    messages: [
+      message(OTHER, 'elsewhere', ['chat:addressed', 'chat:mention', 'chat:thread']),
+      message(ROOM, 'main again', ['chat:ambient']),
+      message(THREAD, 'last', ['chat:ambient', 'chat:thread']),
     ],
   });
 }

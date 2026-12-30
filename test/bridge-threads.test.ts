@@ -13,10 +13,10 @@ const BRIDGE = process.env.MCPL_BRIDGE_DIR ?? '';
 const skip = existsSync(join(BRIDGE, 'src/mcpl-host.ts')) ? false : 'set MCPL_BRIDGE_DIR to run against the real bridge';
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
 
-async function delivered(expected: number, change: (matrix: Record<string, unknown>) => void = () => {}) {
+async function delivered(expected: number, change: (matrix: Record<string, unknown>) => void = () => {}, homeThread?: string) {
   const dir = tmp();
   const cfg = testConfig(dir, { matrixMcpBin: join(fixtures, 'thread-server.mjs') });
-  const bridge = renderBridgeConfig(cfg, '!home:test', handPaths(cfg.handsDir, 'cc-scout')) as { servers: { matrix: Record<string, unknown> } };
+  const bridge = renderBridgeConfig(cfg, '!home:test', handPaths(cfg.handsDir, 'cc-scout'), homeThread) as { servers: { matrix: Record<string, unknown> } };
   change(bridge.servers.matrix);
   const file = join(dir, 'bridge.json');
   writeFileSync(file, JSON.stringify(bridge));
@@ -32,7 +32,16 @@ test('the bridge, configured by the spawner, delivers the home room and a thread
   ]);
 });
 
-test('with openChannelsOnly the bridge would drop the thread: why the spawner no longer sets it', { skip }, async () => {
+test('with openChannelsOnly the bridge would drop the thread: why the spawner does not set it for a home room', { skip }, async () => {
   const got = await delivered(1, (matrix) => { matrix.openChannelsOnly = true; });
   assert.deepEqual(got.map((m) => m.text), ['main']);
+});
+
+const withOther = (matrix: Record<string, unknown>) => { (matrix.transport as { env: Record<string, string> }).env.OTHER_THREAD = '1'; };
+
+test('a home thread: only its messages are delivered, not the main timeline or another thread, mentions included', { skip }, async () => {
+  assert.deepEqual((await delivered(3, withOther, '$root')).map((m) => [m.text, m.channel_id]), [
+    ['threaded', 'matrix:!home:test/thread:$root'], ['chatter', 'matrix:!home:test/thread:$root'], ['last', 'matrix:!home:test/thread:$root'],
+  ]);
+  assert.deepEqual((await delivered(6, withOther)).map((m) => m.text), ['main', 'threaded', 'chatter', 'elsewhere', 'main again', 'last'], 'a home room: all of it');
 });

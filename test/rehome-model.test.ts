@@ -139,10 +139,10 @@ for (const where of [elsewhere, renamedRoom]) for (const model of ['sonnet-5-5',
   assert.equal(f.registry.all().length, 1); assert.equal(e.roomId, '!old:test');
 });
 
-test('a hand called from a thread keeps it for its notices, until it is revived from elsewhere', async () => {
+test('a hand called from a thread with home=room keeps the thread for its notices, until it is revived from elsewhere', async () => {
   const f = fixture();
   const inThread = { ...home, threadId: '$root', threadName: 'Router audit' };
-  await f.run('spawn sonnet-5-5 name=scout', inThread);
+  await f.run('spawn sonnet-5-5 name=scout home=room', inThread);
   const seed = () => readFileSync(f.registry.alive()[0].seedFile, 'utf8');
   assert.equal(f.registry.alive()[0].threadId, '$root');
   assert.match(seed(), /called from the thread "Router audit" there \(thread_id "\$root"\)/);

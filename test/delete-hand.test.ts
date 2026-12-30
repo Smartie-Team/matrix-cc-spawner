@@ -276,6 +276,83 @@ test('delete: path becomes a symlink between dry validation and removal; mutatio
   assert.ok(existsSync(e.handDir)); assert.equal(f.registry.all().length, 1); assert.deepEqual(f.deactivated, []);
 });
 
+/** The hand's workspace moved to `to` inside the work root, with a link left at its recorded path. */
+function moveAndLink(f: ReturnType<typeof fixture>, e: BotEntry, to = join(f.dir, 'hands', 'moved')) {
+  renameSync(e.workDir!, to); symlinkSync(to, e.workDir!);
+  return to;
+}
+
+test('delete: a workDir that is a link to this hand\'s own attested folder: only the link goes, its target stays', async () => {
+  const f = fixture(); const e = f.add(); const target = moveAndLink(f, e);
+  const before = readFileSync(f.registryFile, 'utf8');
+  const dry = (await f.run('delete scout')).content;
+  assert.match(dry, /Dry-run/);
+  assert.ok(dry.includes(`workDir: ${JSON.stringify(e.workDir)} (remove only this link; the folder it points to is kept: ${JSON.stringify(target)})`), dry);
+  assert.ok(lstatSync(e.workDir!).isSymbolicLink()); assert.equal(readFileSync(f.registryFile, 'utf8'), before);
+  assert.match((await f.run('delete scout confirm')).content, /Deleted/);
+  assert.equal(lstatSync(e.workDir!, { throwIfNoEntry: false }), undefined, 'the link itself is gone, not only what it named');
+  assert.equal(readFileSync(join(target, 'keep'), 'utf8'), 'contents');
+  assert.equal(existsSync(e.handDir), false); assert.deepEqual(f.registry.all(), []); assert.deepEqual(f.deactivated, [B42]);
+});
+
+for (const [attack, why] of [
+  ['ancestor', 'a parent directory is a link'], ['root is a link', 'a parent directory is a link'], ['out of root', 'the path itself is a link'],
+  ['another folder in the root', 'the path itself is a link'], ['dangling', 'the path itself is a link'], ['two links in a row', 'the path itself is a link'],
+  ['through a linked folder', 'the path itself is a link'], ['copied marker', 'the path itself is a link'], ['no identity on record', 'the path itself is a link'],
+  ['the hand dir', 'the path itself is a link'], ['inside', 'a link inside the directory'],
+] as const) test(`delete: a link that is not provably the hand's own workDir is refused, nothing removed: ${attack}`, async () => {
+  const f = fixture(); const e = f.add(); const work = join(f.dir, 'hands');
+  let target: string | undefined;
+  if (attack === 'ancestor') {
+    renameSync(e.workDir!, join(work, 'moved')); mkdirSync(join(work, 'real')); renameSync(join(work, 'moved'), join(work, 'real', 'cc-scout'));
+    symlinkSync(join(work, 'real'), join(work, 'link')); f.registry.update(e, { workDir: join(work, 'link', 'cc-scout') });
+  }
+  if (attack === 'root is a link') { renameSync(work, work + '-real'); symlinkSync(work + '-real', work); }
+  if (attack === 'out of root') target = moveAndLink(f, e, join(f.dir, 'outside'));
+  if (attack === 'another folder in the root') { target = join(work, 'someone'); mkdirSync(target); writeFileSync(join(target, 'keep'), 'contents'); rmSync(e.workDir!, { recursive: true }); symlinkSync(target, e.workDir!); }
+  if (attack === 'dangling') { rmSync(e.workDir!, { recursive: true }); symlinkSync(join(work, 'gone'), e.workDir!); }
+  if (attack === 'two links in a row') { target = moveAndLink(f, e); rmSync(e.workDir!); symlinkSync(target, join(work, 'hop')); symlinkSync(join(work, 'hop'), e.workDir!); }
+  if (attack === 'through a linked folder') { mkdirSync(join(work, 'real')); target = moveAndLink(f, e, join(work, 'real', 'moved')); symlinkSync(join(work, 'real'), join(work, 'alias')); rmSync(e.workDir!); symlinkSync(join(work, 'alias', 'moved'), e.workDir!); }
+  if (attack === 'copied marker') { target = join(work, 'copy'); mkdirSync(target); for (const n of ['keep', '.cc-spawner-owner']) writeFileSync(join(target, n), readFileSync(join(e.workDir!, n))); renameSync(e.workDir!, join(work, 'aside')); symlinkSync(target, e.workDir!); }
+  if (attack === 'no identity on record') { target = moveAndLink(f, e); f.registry.update(e, { workDirIdentity: undefined }); }
+  if (attack === 'the hand dir') { target = join(f.config.handsDir, 'moved'); renameSync(e.handDir, target); symlinkSync(target, e.handDir); }
+  if (attack === 'inside') symlinkSync(join(e.workDir!, 'keep'), join(e.workDir!, 'link'));
+  const before = readFileSync(f.registryFile, 'utf8');
+  for (const confirm of ['', ' confirm']) {
+    const reply = (await f.run('delete scout' + confirm)).content;
+    assert.ok(reply.startsWith(`Cannot delete: symlink refused (${why}); unexpected; preview; ${attack === 'the hand dir' ? 'hand dir' : 'workDir'}; nothing was changed.`), reply);
+  }
+  assert.equal(readFileSync(f.registryFile, 'utf8'), before); assert.deepEqual(f.deactivated, []);
+  if (target) assert.equal(readFileSync(join(target, 'keep'), 'utf8'), 'contents');
+  assert.ok(existsSync(join(e.handDir, 'keep')), 'the other directory stays too: the whole plan is checked first');
+});
+
+test('delete: a linked workDir is not enough for force-legacy, which has no attestation', async () => {
+  const f = fixture(); const e = f.add({ handDirReady: false, workDirReady: false }); const target = moveAndLink(f, e);
+  assert.match((await f.run('delete scout force-legacy', 9)).content, /Cannot delete: symlink refused \(the path itself is a link\)/);
+  assert.ok(existsSync(join(target, 'keep')) && existsSync(e.handDir));
+});
+
+test('delete: a link swapped between the check and the removal is not unlinked', async () => {
+  const f = fixture(); const e = f.add(); const target = moveAndLink(f, e); let checks = 0;
+  const exec = f.host.exec.bind(f.host);
+  f.host.exec = async (cmd, args, opts) => {
+    if (args[1] === HAND_PROCESSES_JS && ++checks === 2) { rmSync(e.workDir!); mkdirSync(e.workDir!); writeFileSync(join(e.workDir!, 'new'), 'new'); }
+    return exec(cmd, args, opts);
+  };
+  await f.run('delete scout confirm');
+  assert.equal(readFileSync(join(e.workDir!, 'new'), 'utf8'), 'new'); assert.ok(existsSync(join(target, 'keep')));
+});
+
+test('delete: a process working in the folder a linked workDir points to still counts as the hand\'s', async () => {
+  const f = fixture(); const e = f.add(); const target = moveAndLink(f, e);
+  const child = spawn(process.execPath, ['-e', "console.log('ready'); setInterval(() => {}, 1000)"], { cwd: target, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    await once(child.stdout!, 'data');
+    assert.equal(await handStopped(new LocalHost(), f.tmux, f.config, [e], [target]), false);
+  } finally { child.kill(); await once(child, 'exit'); }
+});
+
 test('delete: stopped status is rechecked at confirmation before any mutation', async () => {
   const f = fixture(); const e = f.add(); const before = readFileSync(f.registryFile, 'utf8'); let checks = 0;
   const exec = f.host.exec.bind(f.host);

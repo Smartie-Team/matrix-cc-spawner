@@ -45,7 +45,7 @@ test('help overview: short, Markdown list, snapshot', () => {
     '',
     '- `help spawn` — details for one command',
     '- `help engines` — model names, engines, efforts',
-    '- All commands: `spawn`, `list`, `peek`, `answer`, `model`, `stop`, `rename`, `keep`, `show`, `press`, `interrupt`, `delete`, `rescan`, `models`, `help`',
+    '- All commands: `spawn`, `list`, `peek`, `answer`, `model`, `stop`, `rename`, `keep`, `home`, `show`, `press`, `interrupt`, `delete`, `rescan`, `models`, `help`',
   ].join('\n'));
   assert.ok(text.split('\n').length <= 25);
   assert.equal(help(''), text);
